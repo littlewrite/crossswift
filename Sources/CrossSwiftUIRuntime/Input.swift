@@ -64,8 +64,7 @@ public struct KeyPress: Sendable {
 }
 public enum MoveCommandDirection { case left, right, up, down }
 public protocol Gesture {
-  var changed: ((DragGesture.Value) -> Void)? { get }
-  var ended: ((DragGesture.Value) -> Void)? { get }
+  associatedtype Value
 }
 /// A transient value restored when its gesture ends or is cancelled.
 @propertyWrapper public struct GestureState<Value>: _StateProperty {
@@ -125,6 +124,78 @@ public struct DragGesture: Gesture {
     var g = self
     g.ended = action
     return g
+  }
+}
+
+public enum MagnifyPhase: Int, Equatable, Hashable, Sendable {
+  case began = 0
+  case changed = 1
+  case ended = 2
+  case cancelled = 3
+}
+
+public struct MagnifyGesture: Gesture {
+  public struct Value: Equatable, Sendable {
+    public let time: Date
+    public let magnification: CGFloat
+    public let velocity: CGFloat
+    public let startAnchor: UnitPoint
+    public let startLocation: CGPoint
+
+    public init(
+      time: Date = Date(),
+      magnification: CGFloat,
+      velocity: CGFloat = 0,
+      startAnchor: UnitPoint = .center,
+      startLocation: CGPoint = .zero
+    ) {
+      self.time = time
+      self.magnification = magnification
+      self.velocity = velocity
+      self.startAnchor = startAnchor
+      self.startLocation = startLocation
+    }
+  }
+
+  public let minimumScaleDelta: CGFloat
+  fileprivate var updateState: ((Value) -> Void)?
+  fileprivate var resetState: (() -> Void)?
+  var onChangedHandler: ((Value) -> Void)?
+  var onEndedHandler: ((Value) -> Void)?
+
+  public init(minimumScaleDelta: CGFloat = 0.01) {
+    self.minimumScaleDelta = minimumScaleDelta
+  }
+
+  public func updating<T>(
+    _ state: GestureState<T>,
+    body: @escaping (Value, inout T, inout Transaction) -> Void
+  ) -> Self {
+    var gesture = self
+    gesture.updateState = { [updateState] value in
+      updateState?(value)
+      var next = state.wrappedValue
+      var transaction = Transaction()
+      body(value, &next, &transaction)
+      withTransaction(transaction) { state.state.wrappedValue = next }
+    }
+    gesture.resetState = { [resetState] in
+      resetState?()
+      state.reset()
+    }
+    return gesture
+  }
+
+  public func onChanged(_ action: @escaping (Value) -> Void) -> Self {
+    var copy = self
+    copy.onChangedHandler = action
+    return copy
+  }
+
+  public func onEnded(_ action: @escaping (Value) -> Void) -> Self {
+    var copy = self
+    copy.onEndedHandler = action
+    return copy
   }
 }
 public struct TextField: View, _PrimitiveView {
@@ -206,7 +277,16 @@ public struct TextField: View, _PrimitiveView {
     p.placeholder = title
     p.multiline = axis == .vertical
     p.secure = secure
-    p.plainTextField = env.plainTextFieldStyle || env.drawsDesktopControls
+    p.submitLabel = env.submitLabel?.wireName
+    p.keyboardType = env.keyboardTypeName
+    p.autocapitalization = env.textInputAutocapitalization?.wireName
+    // Compact forms use the placeholder as the field label. Wide and
+    // desktop forms keep the bounded editor alongside a separate label.
+    let compactRow = env.inGroupedForm && !env.drawsDesktopControls && env.horizontalSizeClass == .compact
+    p.plainTextField = env.drawsDesktopControls || (env.plainTextFieldStyle ?? compactRow)
+    if compactRow && p.plainTextField {
+      p.minHeight = 28
+    }
     p.font = env.font
     p.controlSize = env.controlSize
     p.fillWidth = true
@@ -219,10 +299,10 @@ public struct TextField: View, _PrimitiveView {
     p.colorSchemeOverride = env.colorScheme
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
-    if env.drawsDesktopControls && !env.plainTextFieldStyle {
+    if env.drawsDesktopControls && env.plainTextFieldStyle != true {
       e = _render(DesktopFieldBorder(editor: e), path: path)
     }
-    if env.inGroupedForm && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
+    if env.inGroupedForm && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
       var labelProps = NodeProps()
       labelProps.text = title
       labelProps.font = env.font
@@ -318,11 +398,11 @@ extension TextFieldStyle where Self == DefaultTextFieldStyle {
   public static var automatic: Self { Self() }
 }
 private struct PlainTextFieldStyleKey: EnvironmentKey {
-  static let defaultValue = false
+  static let defaultValue: Bool? = nil
 }
 
 extension EnvironmentValues {
-  var plainTextFieldStyle: Bool {
+  var plainTextFieldStyle: Bool? {
     get { self[PlainTextFieldStyleKey.self] }
     set { self[PlainTextFieldStyleKey.self] = newValue }
   }
@@ -332,7 +412,7 @@ extension Element {
   /// Focus requests and submit handlers belong to the native editor even
   /// when it is inside a decorative border or the labeled row of a Form.
   mutating func applyInputModifier(_ update: (inout Element) -> Void) {
-    if !EnvironmentValues.current.drawsDesktopControls || !updateEditor(update) {
+    if !updateEditor(update) {
       update(&self)
     }
   }
@@ -366,7 +446,7 @@ enum _GesturePriority {
 
 extension View {
   public func textFieldStyle<S: TextFieldStyle>(_ style: S) -> some View {
-    environment(\.plainTextFieldStyle, style is PlainTextFieldStyle)
+    environment(\.plainTextFieldStyle, style is DefaultTextFieldStyle ? nil : style is PlainTextFieldStyle)
   }
   public func onSubmit(_ action: @escaping () -> Void) -> some View {
     TransformView(content: self) { element in
@@ -381,16 +461,38 @@ extension View {
   ) -> some View {
     TransformView(content: self) { el in
       guard isEnabled else { return }
-      if let lp = gesture as? LongPressGesture {
+      if let magnify = gesture as? MagnifyGesture {
+        let config = Element.MagnifyConfig(
+          minimumScaleDelta: max(0, Double(magnify.minimumScaleDelta)),
+          onChanged: { value in
+            magnify.updateState?(value)
+            magnify.onChangedHandler?(value)
+          },
+          onEnded: { value, cancelled in
+            if !cancelled {
+              magnify.onEndedHandler?(value)
+            }
+            magnify.resetState?()
+          }
+        )
+        switch priority {
+        case .standard:
+          el.magnifyAction = config
+        case .simultaneous:
+          el.simultaneousMagnifyActions.append(config)
+        case .highPriority:
+          el.highPriorityMagnifyAction = config
+        }
+      } else if let lp = gesture as? LongPressGesture {
         el.longPressAction = Element.LongPressConfig(
           minimumDuration: lp.minimumDuration,
           maximumDistance: Double(lp.maximumDistance),
           onPressingChanged: lp.pressingChanged,
           onEnded: {
-            lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date()))
+            lp.ended?(true)
           }
         )
-      } else if let tap = gesture as? TapGesture, let cb = tap.tapCallback {
+      } else if let tap = gesture as? TapGesture, let cb = tap.ended {
         if tap.count == 2 {
           if priority == .simultaneous, let prev = el.doubleTapAction {
             el.doubleTapAction = {
@@ -407,30 +509,26 @@ extension View {
           case .highPriority: el.highPriorityAction = cb
           }
         }
-      } else if let spatial = gesture as? SpatialTapGesture, spatial.count == 2 {
-        let handler: (CGPoint) -> Void = { pt in
-          spatial.ended?(
-            DragGesture.Value(location: pt, startLocation: pt, translation: .zero, time: Date())
-          )
+      } else if let spatial = gesture as? SpatialTapGesture, let ended = spatial.ended {
+        let previous = spatial.count == 2 ? el.doubleTapLocationAction : el.tapLocationAction
+        let handler: (CGPoint) -> Void = { point in
+          ended(.init(location: point))
+          if priority == .simultaneous { previous?(point) }
         }
-        if priority == .simultaneous, let prev = el.doubleTapLocationAction {
-          el.doubleTapLocationAction = { pt in
-            handler(pt)
-            prev(pt)
-          }
-        } else {
+        if spatial.count == 2 {
           el.doubleTapLocationAction = handler
+        } else {
+          el.tapLocationAction = handler
         }
-      } else {
-        let minDist = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
+      } else if let drag = gesture as? DragGesture {
+        let minDist = Double(drag.minimumDistance)
         let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
-          let drag = gesture as? DragGesture
           if ended {
-            if !value.cancelled { gesture.ended?(value) }
-            drag?.resetState?()
+            if !value.cancelled { drag.ended?(value) }
+            drag.resetState?()
           } else {
-            drag?.updateState?(value)
-            gesture.changed?(value)
+            drag.updateState?(value)
+            drag.changed?(value)
           }
         }
         switch priority {
@@ -528,7 +626,11 @@ extension View {
     TransformView(content: self) {
       guard let value else { return }
       $0.applyInputModifier { editor in
-        editor.focusAction = { binding.set($0 ? value : nil) }
+        editor.focusAction = { focused in
+          // The previous field can lose focus after the next field acquired it.
+          if focused { binding.set(value) }
+          else if binding.get() == value { binding.set(nil) }
+        }
         editor.props.focusRequested = binding.get() == value
       }
     }

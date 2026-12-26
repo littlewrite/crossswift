@@ -903,6 +903,7 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
   let actions: Actions
   let message: Message
   var emitsAlertSemanticControl: Bool = false
+  var semanticKind: String? = nil
   @Environment(\.colorScheme) private var scheme
 
   var body: Never { fatalError("ModalCardPresentation is primitive") }
@@ -918,10 +919,11 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
         message: message,
         path: path.appending(index: 1)
       )
-      if emitsAlertSemanticControl {
+      if let resolvedSemanticKind = semanticKind ?? (emitsAlertSemanticControl ? "alert" : nil) {
         let msgTree = _render(message, path: path.appending(index: 2))
         let messageText = msgTree.allNonEmptyTexts.joined(separator: "\n")
         let actionsTree = _render(actions, path: path.appending(index: 3))
+        let resolvedRed = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
         var alertItems: [SemanticControl.AlertActionItem] = []
         var alertClosures: [() -> Void] = []
         func collectButtons(_ el: Element, inheritedEnabled: Bool) {
@@ -929,9 +931,12 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
           if el.kind == .button || el.kind == .styledButton {
             let label = el.props.text.isEmpty ? el.allNonEmptyTexts.joined(separator: " ") : el.props.text
             let role: String
-            if el.props.keyboardShortcut == .cancelAction {
+            if el.props.keyboardShortcut == .cancelAction
+              || el.props.semanticControl?.subtitle == "cancel"
+            {
               role = "cancel"
             } else if el.props.foreground == Color(hex: 0xb91c1c) || el.props.foreground == .red
+              || el.props.foreground == resolvedRed
               || el.props.semanticControl?.subtitle == "destructive"
             {
               role = "destructive"
@@ -948,17 +953,38 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
         }
         collectButtons(actionsTree, inheritedEnabled: true)
         if alertItems.isEmpty {
-          alertItems.append(SemanticControl.AlertActionItem(title: "OK", role: "default", enabled: true))
+          let fallbackTitle = resolvedSemanticKind == "confirmationDialog" ? "Cancel" : "OK"
+          let fallbackRole = resolvedSemanticKind == "confirmationDialog" ? "cancel" : "default"
+          alertItems.append(
+            SemanticControl.AlertActionItem(title: fallbackTitle, role: fallbackRole, enabled: true)
+          )
           alertClosures.append({})
         }
+        let isConfirmationDialog = resolvedSemanticKind == "confirmationDialog"
+        let effectiveTitle = isConfirmationDialog && titleVisibility == .hidden ? "" : title
+        let visibilityName: String = switch titleVisibility {
+        case .hidden: "hidden"
+        case .visible: "visible"
+        case .automatic: "automatic"
+        }
         panelElement.props.semanticControl = SemanticControl(
-          kind: "alert",
-          title: title,
+          kind: resolvedSemanticKind,
+          items: alertItems.map(\.title),
+          title: effectiveTitle,
           subtitle: messageText,
+          styleName: isConfirmationDialog ? visibilityName : "",
           alertActions: alertItems
         )
         panelElement.semanticAlertActions = alertClosures
         panelElement.dismissPresentation = { isPresented.wrappedValue = false }
+        if resolvedSemanticKind != "alert" {
+          panelElement.semanticIntAction = { idx in
+            if idx >= 0, idx < alertClosures.count {
+              alertClosures[idx]()
+            }
+            isPresented.wrappedValue = false
+          }
+        }
       }
       children.append(panelElement)
     }
@@ -982,12 +1008,14 @@ private struct SheetPresentation<Content: View, SheetContent: View>: View, _Prim
 
   func _makeElement(path: ViewPath) -> Element {
     var children = [_render(content, path: path.appending(index: 0))]
-    let dismiss = DismissAction {
+    let dismissClosure: () -> Void = {
       if isPresented.wrappedValue {
         isPresented.wrappedValue = false
         onDismiss?()
       }
     }
+    let dismiss = DismissAction(dismissClosure)
+    var adaptedToPopover = false
     if isPresented.wrappedValue {
       let savedScroll = EnvironmentValues.current.scrollViewportContext
       let savedStack = EnvironmentValues.current.lazyStackKey
@@ -1006,32 +1034,32 @@ private struct SheetPresentation<Content: View, SheetContent: View>: View, _Prim
         EnvironmentValues.current.labelsHidden = savedLabelsHidden
         EnvironmentValues.current.inGroupedForm = savedGroupedForm
       }
-      let wrapped = sheetContent()
-        .environment(\.dismiss, dismiss)
-        .background(
-          scheme == .dark ? Color(hex: 0x1e1f24) : Color(hex: 0xf6f6f8),
-          in: RoundedRectangle(cornerRadius: 12)
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: 12)
-            .strokeBorder(scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 1)
-        }
-      var sheetEl = _render(wrapped, path: path.appending(index: 1))
-      sheetEl.props.semanticControl = SemanticControl(kind: "sheet")
-      sheetEl.dismissPresentation = {
-        if isPresented.wrappedValue {
-          isPresented.wrappedValue = false
-          onDismiss?()
-        }
-      }
-      children.append(sheetEl)
+      let innerPanel = _render(
+        sheetContent().environment(\.dismiss, dismiss),
+        path: path.appending(index: 1)
+      )
+      let built = buildConfiguredSheetElement(
+        innerPanel: innerPanel,
+        path: path.appending(index: 1),
+        scheme: scheme,
+        isFullScreen: false,
+        onDismiss: dismissClosure
+      )
+      adaptedToPopover = built.adaptedToPopover
+      children.append(built.element)
     }
     var element = Element(kind: .presentation, children: children)
-    element.presentationCentered = true
-    element.dismissPresentation = {
-      isPresented.wrappedValue = false
-      onDismiss?()
+    if adaptedToPopover {
+      element.presentationStyle = .popover
+      element.presentationCentered = false
+      element.presentationPopoverChrome = true
+      element.presentationEdge = .top
+      element.presentationID = ObjectIdentifier(path)
+      element.presentationColorScheme = scheme
+    } else {
+      element.presentationCentered = true
     }
+    element.dismissPresentation = dismissClosure
     return element
   }
 }
@@ -1050,7 +1078,8 @@ extension View {
       titleVisibility: titleVisibility,
       isPresented: isPresented,
       actions: actions(),
-      message: message()
+      message: message(),
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1079,7 +1108,8 @@ extension View {
       titleVisibility: titleVisibility,
       isPresented: isPresented,
       actions: actions(),
-      message: message()
+      message: message(),
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1112,7 +1142,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1147,7 +1178,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1619,22 +1651,90 @@ public struct WritingToolsBehavior: Equatable, Sendable {
 }
 
 public struct SubmitLabel: Equatable, Sendable {
-  public static let done = SubmitLabel()
-  public static let go = SubmitLabel()
-  public static let send = SubmitLabel()
-  public static let join = SubmitLabel()
-  public static let route = SubmitLabel()
-  public static let search = SubmitLabel()
-  public static let `return` = SubmitLabel()
-  public static let next = SubmitLabel()
-  public static let `continue` = SubmitLabel()
+  let wireName: String
+  private init(_ name: String) { wireName = name }
+  public static let done = SubmitLabel("done")
+  public static let go = SubmitLabel("go")
+  public static let send = SubmitLabel("send")
+  public static let join = SubmitLabel("join")
+  public static let route = SubmitLabel("route")
+  public static let search = SubmitLabel("search")
+  public static let `return` = SubmitLabel("return")
+  public static let next = SubmitLabel("next")
+  public static let `continue` = SubmitLabel("continue")
+}
+
+public struct TextInputAutocapitalization: Equatable, Hashable, Sendable {
+  private let rawValue: Int
+  private init(rawValue: Int) { self.rawValue = rawValue }
+  public static let never = TextInputAutocapitalization(rawValue: 0)
+  public static let words = TextInputAutocapitalization(rawValue: 1)
+  public static let sentences = TextInputAutocapitalization(rawValue: 2)
+  public static let characters = TextInputAutocapitalization(rawValue: 3)
+
+  package var wireName: String {
+    switch rawValue {
+    case 0: return "never"
+    case 1: return "words"
+    case 2: return "sentences"
+    case 3: return "characters"
+    default: return "sentences"
+    }
+  }
+}
+
+public struct ListSectionSpacing: Equatable, Hashable, Sendable {
+  public let value: CGFloat?
+  private init(value: CGFloat?) { self.value = value }
+  public static let `default` = ListSectionSpacing(value: nil)
+  public static let compact = ListSectionSpacing(value: 8)
+  public static func custom(_ spacing: CGFloat) -> ListSectionSpacing {
+    ListSectionSpacing(value: spacing)
+  }
+}
+
+private enum _SubmitLabelKey: EnvironmentKey {
+  static let defaultValue: SubmitLabel? = nil
+}
+
+private enum _KeyboardTypeNameKey: EnvironmentKey {
+  static let defaultValue: String? = nil
+}
+
+private enum _TextInputAutocapitalizationKey: EnvironmentKey {
+  static let defaultValue: TextInputAutocapitalization? = nil
+}
+
+private enum _ListSectionSpacingKey: EnvironmentKey {
+  static let defaultValue: ListSectionSpacing = .default
+}
+
+extension EnvironmentValues {
+  var submitLabel: SubmitLabel? {
+    get { self[_SubmitLabelKey.self] }
+    set { self[_SubmitLabelKey.self] = newValue }
+  }
+
+  package var keyboardTypeName: String? {
+    get { self[_KeyboardTypeNameKey.self] }
+    set { self[_KeyboardTypeNameKey.self] = newValue }
+  }
+
+  package var textInputAutocapitalization: TextInputAutocapitalization? {
+    get { self[_TextInputAutocapitalizationKey.self] }
+    set { self[_TextInputAutocapitalizationKey.self] = newValue }
+  }
+
+  package var listSectionSpacing: ListSectionSpacing {
+    get { self[_ListSectionSpacingKey.self] }
+    set { self[_ListSectionSpacingKey.self] = newValue }
+  }
 }
 
 public struct TapGesture: Gesture {
   public let count: Int
-  public var changed: ((DragGesture.Value) -> Void)? { nil }
-  public var ended: ((DragGesture.Value) -> Void)?
-  var tapCallback: (() -> Void)?
+  public typealias Value = Void
+  var ended: (() -> Void)?
 
   public init(count: Int = 1) {
     self.count = count
@@ -1642,8 +1742,7 @@ public struct TapGesture: Gesture {
 
   public func onEnded(_ action: @escaping () -> Void) -> TapGesture {
     var copy = self
-    copy.tapCallback = action
-    copy.ended = { _ in action() }
+    copy.ended = action
     return copy
   }
 }
@@ -1653,8 +1752,7 @@ public struct SpatialTapGesture: Gesture {
     public let location: CGPoint
   }
   public let count: Int
-  public var changed: ((DragGesture.Value) -> Void)? { nil }
-  public var ended: ((DragGesture.Value) -> Void)?
+  var ended: ((Value) -> Void)?
 
   public init(count: Int = 1, coordinateSpace: some CoordinateSpaceProtocol = .local) {
     self.count = count
@@ -1662,16 +1760,16 @@ public struct SpatialTapGesture: Gesture {
 
   public func onEnded(_ action: @escaping (Value) -> Void) -> SpatialTapGesture {
     var copy = self
-    copy.ended = { dragVal in action(Value(location: dragVal.location)) }
+    copy.ended = action
     return copy
   }
 }
 
 public struct LongPressGesture: Gesture {
+  public typealias Value = Bool
   public let minimumDuration: Double
   public let maximumDistance: CGFloat
-  public var changed: ((DragGesture.Value) -> Void)? { nil }
-  public var ended: ((DragGesture.Value) -> Void)?
+  var ended: ((Value) -> Void)?
   var pressingChanged: ((Bool) -> Void)?
 
   public init(minimumDuration: Double = 0.5, maximumDistance: CGFloat = 10) {
@@ -1687,7 +1785,7 @@ public struct LongPressGesture: Gesture {
 
   public func onEnded(_ action: @escaping (Bool) -> Void) -> LongPressGesture {
     var copy = self
-    copy.ended = { _ in action(true) }
+    copy.ended = action
     return copy
   }
 }
@@ -2005,7 +2103,20 @@ extension View {
 
   public func writingToolsBehavior(_ behavior: WritingToolsBehavior) -> some View { self }
   public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }
-  public func submitLabel(_ submitLabel: SubmitLabel) -> some View { self }
+  public func submitLabel(_ submitLabel: SubmitLabel) -> some View {
+    environment(\.submitLabel, submitLabel)
+  }
+  public func textInputAutocapitalization(
+    _ autocapitalization: TextInputAutocapitalization?
+  ) -> some View {
+    environment(\.textInputAutocapitalization, autocapitalization)
+  }
+  public func listSectionSpacing(_ spacing: ListSectionSpacing) -> some View {
+    environment(\.listSectionSpacing, spacing)
+  }
+  public func listSectionSpacing(_ spacing: CGFloat) -> some View {
+    environment(\.listSectionSpacing, .custom(spacing))
+  }
 
   public func simultaneousGesture<T: Gesture>(_ gesture: T, isEnabled: Bool = true) -> some View {
     _attachGesture(gesture, isEnabled: isEnabled, priority: .simultaneous)
@@ -2400,6 +2511,46 @@ extension View {
           box.cancellable?.cancel()
           box.cancellable = nil
         }
+    }
+  }
+#endif
+
+#if !canImport(UIKit)
+  public enum UIKeyboardType: Int, Hashable, Sendable {
+    case `default` = 0
+    case asciiCapable = 1
+    case numbersAndPunctuation = 2
+    case URL = 3
+    case numberPad = 4
+    case phonePad = 5
+    case namePhonePad = 6
+    case emailAddress = 7
+    case decimalPad = 8
+    case twitter = 9
+    case webSearch = 10
+    case asciiCapableNumberPad = 11
+
+    package var wireName: String {
+      switch self {
+      case .default: return "default"
+      case .asciiCapable: return "asciiCapable"
+      case .numbersAndPunctuation: return "numbersAndPunctuation"
+      case .URL: return "url"
+      case .numberPad: return "numberPad"
+      case .phonePad: return "phonePad"
+      case .namePhonePad: return "namePhonePad"
+      case .emailAddress: return "emailAddress"
+      case .decimalPad: return "decimalPad"
+      case .twitter: return "twitter"
+      case .webSearch: return "webSearch"
+      case .asciiCapableNumberPad: return "asciiCapableNumberPad"
+      }
+    }
+  }
+
+  extension View {
+    public func keyboardType(_ type: UIKeyboardType) -> some View {
+      environment(\.keyboardTypeName, type.wireName)
     }
   }
 #endif

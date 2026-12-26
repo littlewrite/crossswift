@@ -80,12 +80,20 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
         }
       } label: {
         HStack(spacing: 6) {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          label
+          Spacer()
+          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 14, weight: .semibold))
+            .frame(width: 16, height: 16)
+          #else
           Image(systemName: expanded ? "chevron.down" : "chevron.right")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
             .frame(width: 14, height: 14)
           label
           Spacer()
+          #endif
         }
         .contentShape(Rectangle())
       }
@@ -95,7 +103,9 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
           content()
         }
+        #if !os(Android) && (!CROSS_SWIFTUI_HARMONY || CROSS_SWIFTUI_HARMONY_DESKTOP)
         .padding(.leading, 18)
+        #endif
       }
     }
   }
@@ -138,6 +148,21 @@ extension EnvironmentValues {
 extension View {
   public func gaugeStyle(_ style: GaugeStyle) -> some View {
     environment(\.gaugeStyle, style)
+  }
+}
+
+// The bottom gap holds the label. A zero reading still has a marker.
+struct AccessoryGaugeArc: Shape {
+  let fraction: Double
+
+  nonisolated func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.addArc(
+      center: CGPoint(x: rect.midX, y: rect.midY),
+      radius: max(0, min(rect.width, rect.height) / 2 - 2.5),
+      startAngle: .degrees(140), endAngle: .degrees(140 + 260 * fraction),
+      clockwise: false)
+    return path
   }
 }
 
@@ -199,7 +224,32 @@ public struct Gauge<Label: View, CurrentValueLabel: View, BoundsLabel: View, Mar
   public var body: some View {
     let tint = EnvironmentValues.current.tint
     let isCircular = style.kind == .accessoryCircular || style.kind == .accessoryCircularCapacity
-    if isCircular {
+    let angle = (140 + 260 * fraction) * Double.pi / 180
+    if style.kind == .accessoryCircular && !EnvironmentValues.current.drawsDesktopControls {
+      ZStack {
+        AccessoryGaugeArc(fraction: 1)
+          .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        Circle()
+          .fill(tint)
+          .frame(width: 9, height: 9)
+          .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
+          .offset(
+            x: 25.5 * cos(angle),
+            y: 25.5 * sin(angle))
+        if CurrentValueLabel.self != EmptyView.self {
+          currentValueLabel.font(.caption)
+        } else {
+          Text(verbatim: "\(Int((fraction * 100).rounded()))%").font(.caption)
+        }
+        if Label.self != EmptyView.self {
+          label.font(.caption.weight(.medium))
+            .lineLimit(1)
+            .frame(maxWidth: 36)
+            .offset(y: 20)
+        }
+      }
+      .frame(width: 56, height: 56)
+    } else if isCircular {
       VStack(spacing: 4) {
         ZStack {
           Circle()
@@ -456,33 +506,86 @@ public struct DatePicker<Label: View>: View {
     .frame(width: 240)
   }
 
+  private var componentsSubtitle: String {
+    let hasDate = displayedComponents.contains(.date)
+    let hasTime = displayedComponents.contains(.hourAndMinute)
+    if hasDate && hasTime { return "dateAndTime" }
+    if hasTime { return "hourAndMinute" }
+    return "date"
+  }
+
+  private var styleNameString: String {
+    switch style.kind {
+    case .automatic: return "automatic"
+    case .compact: return "compact"
+    case .graphical: return "graphical"
+    case .field: return "field"
+    case .stepperField: return "stepperField"
+    }
+  }
+
+  private func resolvedLabelTitle() -> String {
+    if let text = label as? Text {
+      return text.localizedKey?.resolved(tableName: text.localizedTableName) ?? text.content
+    }
+    return withDetachedViewPath { _render(label, path: $0) }.firstNonEmptyText
+  }
+
   public var body: some View {
+    let semantic = SemanticControl(
+      kind: "datePicker",
+      doubleValue: selection.wrappedValue.timeIntervalSince1970,
+      minValue: minDate?.timeIntervalSince1970 ?? 0,
+      maxValue: maxDate?.timeIntervalSince1970 ?? 0,
+      title: resolvedLabelTitle(),
+      subtitle: componentsSubtitle,
+      styleName: styleNameString,
+      tint: EnvironmentValues.current.tint
+    )
+    let updateDate: (Double, Bool) -> Void = { newValue, _ in
+      selection.wrappedValue = clamp(Date(timeIntervalSince1970: newValue))
+    }
     if style.kind == .graphical {
       VStack(alignment: .leading, spacing: 6) {
-        label
-        calendarGrid()
+        if !EnvironmentValues.current.labelsHidden {
+          label
+        }
+        SemanticControlWrapper(
+          semantic: semantic,
+          content: calendarGrid(),
+          doubleAction: updateDate
+        )
       }
     } else {
       HStack(spacing: 8) {
-        label
-        Spacer()
-        Button {
-          isExpanded.toggle()
-        } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "calendar")
-              .font(.system(size: 12))
-              .foregroundStyle(.secondary)
-            Text(verbatim: formattedSummary(selection.wrappedValue))
+        if !EnvironmentValues.current.labelsHidden {
+          label
+          Spacer()
+        }
+        SemanticControlWrapper(
+          semantic: semantic,
+          content: Button {
+            isExpanded.toggle()
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: displayedComponents == .hourAndMinute ? "clock" : "calendar")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+              Text(verbatim: formattedSummary(selection.wrappedValue))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 5)
-          .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $isExpanded) {
-          calendarGrid()
-        }
+          .buttonStyle(.plain)
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          .frame(minWidth: displayedComponents.contains([.date, .hourAndMinute]) ? 190 : nil, minHeight: 34)
+          #endif
+          .popover(isPresented: $isExpanded) {
+            calendarGrid()
+          },
+          doubleAction: updateDate
+        )
       }
     }
   }

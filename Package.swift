@@ -51,7 +51,7 @@ let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInf
 let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
 let foundationMode = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_FOUNDATION"]?.lowercased() ?? "full"
-let useZeroFoundation = buildForWeb && foundationMode == "none"
+let useZeroFoundation = foundationMode == "none" && (buildForWeb || buildForDesktop)
 let useFoundationEssentials = useZeroFoundation || foundationMode == "essentials"
 let essentialsSwiftSettings: [SwiftSetting] = (useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : [])
   + (useZeroFoundation ? [.define("CROSS_SWIFTUI_ZERO_FOUNDATION")] : [])
@@ -105,10 +105,26 @@ var targets: [Target] = [
       // Deep declarative view trees exceed Windows' 1 MiB default in debug builds.
       .unsafeFlags(["-Xlinker", "/STACK:16777216"], .when(platforms: [.windows]))
     ]),
+  // Platform-independent UI bridge and native framework declarations
+  // (specs/ui-bridge.md): available across desktop, Android, HarmonyOS, and Web.
+  .target(name: "CrossUIBridge"),
+  .target(
+    name: "SwiftCompose",
+    dependencies: ["CrossUIBridge"],
+    exclude: ["Android", "README.md"]
+  ),
+  .target(
+    name: "SwiftArkUI",
+    dependencies: ["CrossUIBridge"],
+    exclude: ["Harmony", "README.md"]
+  ),
 ]
 
 var products: [Product] = [
-  .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"])
+  .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"]),
+  .library(name: "CrossUIBridge", targets: ["CrossUIBridge"]),
+  .library(name: "SwiftCompose", targets: ["SwiftCompose"]),
+  .library(name: "SwiftArkUI", targets: ["SwiftArkUI"]),
 ]
 
 let buildCrossAppKit = hasNativeAPI
@@ -175,11 +191,11 @@ var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
-    .target(name: "CSwiftUIAndroid"),
+    .target(name: "CSwiftUIAndroid", path: "Sources/CrossSwiftUI/Android/JNI"),
     .target(
       name: "CrossSwiftUI",
       dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"],
-      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/GradleWrapper"]
+      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"]
     ),
     .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
@@ -533,7 +549,8 @@ if buildForDesktop {
   targets += [
     .target(
       name: "CrossXcodeBuild",
-      dependencies: ["CrossSwiftUIRuntime"]
+      dependencies: ["CrossSwiftUIRuntime"],
+      exclude: ["Android/GradleWrapper"]
     ),
     .executableTarget(
       name: "CrossXcodeBuildCLI",
@@ -576,6 +593,20 @@ targets.append(
     dependencies: ["CrossSwiftUIRuntime"]
   )
 )
+for module in ["CrossUIBridge", "SwiftCompose", "SwiftArkUI"] {
+  targets.append(.testTarget(name: "\(module)Tests", dependencies: [.byName(name: module)]))
+}
+// Exercise the actual catalog factories without importing either mobile SDK.
+for framework in ["SwiftCompose", "SwiftArkUI"] {
+  targets.append(.target(
+    name: "\(framework)Gallery", dependencies: [.byName(name: framework)],
+    path: "Examples/\(framework)Gallery/Sources"))
+}
+targets.append(.testTarget(
+  name: "NativeGalleryTests",
+  dependencies: ["SwiftComposeGallery", "SwiftArkUIGallery", "SwiftCompose", "SwiftArkUI"]
+))
+
 let package = Package(
   name: "CrossSwiftUI",
   platforms: [.macOS(.v14)],

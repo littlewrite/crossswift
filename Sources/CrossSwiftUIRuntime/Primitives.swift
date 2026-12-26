@@ -143,6 +143,9 @@ public struct Text: View {
         let bgColor = slice[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self]
         let strikeAttr = slice[AttributeScopes.SwiftUIAttributes.StrikethroughStyleAttribute.self]
         let underlineAttr = slice[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self]
+        let trackingAttr =
+          slice[AttributeScopes.SwiftUIAttributes.TrackingAttribute.self]
+          ?? slice[AttributeScopes.SwiftUIAttributes.KernAttribute.self]
         let intentBits = Self.inlineIntentExtractor?(run) ?? 0
         let isItalic: Bool? = (intentBits & (1 << 0)) != 0 ? true : nil
         let isBold: Bool? = (intentBits & (1 << 1)) != 0 ? true : nil
@@ -154,6 +157,7 @@ public struct Text: View {
           font: font,
           color: color,
           backgroundColor: bgColor,
+          tracking: Double(trackingAttr ?? 0),
           isBold: isBold,
           isItalic: isItalic,
           isUnderline: isUnderline,
@@ -405,6 +409,11 @@ extension Button: _PrimitiveView {
     if role == .destructive {
       props.foreground = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
     }
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    if props.foreground == nil {
+      props.foreground = EnvironmentValues.current.tint._resolvePrimaryColor(in: EnvironmentValues.current)
+    }
+    #endif
     props.text = resolvedTitle
     props.controlSize = EnvironmentValues.current.controlSize
     return Element(kind: .button, props: props, action: action)

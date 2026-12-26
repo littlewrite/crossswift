@@ -18,6 +18,50 @@ private struct _SymbolRenderingModeKey: EnvironmentKey {
   static let defaultValue: SymbolRenderingMode? = nil
 }
 
+public enum UserInterfaceSizeClass: Hashable, Sendable {
+  case compact
+  case regular
+
+  /// Resolves dynamic iOS 27 / macOS 27 horizontal and vertical size classes
+  /// for the given viewport dimensions in logical points.
+  package static func resolve(
+    for viewportSize: Size,
+    drawsDesktopControls: Bool
+  ) -> (horizontal: UserInterfaceSizeClass, vertical: UserInterfaceSizeClass) {
+    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+      return (.regular, .regular)
+    #else
+      if drawsDesktopControls {
+        return (.regular, .regular)
+      }
+      guard viewportSize.width > 0, viewportSize.height > 0 else {
+        #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          return (.compact, .regular)
+        #else
+          return (.regular, .regular)
+        #endif
+      }
+      let vertical: UserInterfaceSizeClass = viewportSize.height < 500 ? .compact : .regular
+      let horizontalThreshold: Double = vertical == .compact ? 850 : 672
+      let horizontal: UserInterfaceSizeClass =
+        viewportSize.width >= horizontalThreshold ? .regular : .compact
+      return (horizontal, vertical)
+    #endif
+  }
+}
+
+private struct _HorizontalSizeClassKey: EnvironmentKey {
+  #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    static let defaultValue: UserInterfaceSizeClass? = .compact
+  #else
+    static let defaultValue: UserInterfaceSizeClass? = .regular
+  #endif
+}
+
+private struct _VerticalSizeClassKey: EnvironmentKey {
+  static let defaultValue: UserInterfaceSizeClass? = .regular
+}
+
 extension EnvironmentValues {
   public var scenePhase: ScenePhase {
     get { self[_ScenePhaseKey.self] }
@@ -27,6 +71,16 @@ extension EnvironmentValues {
   public var symbolRenderingMode: SymbolRenderingMode? {
     get { self[_SymbolRenderingModeKey.self] }
     set { self[_SymbolRenderingModeKey.self] = newValue }
+  }
+
+  public var horizontalSizeClass: UserInterfaceSizeClass? {
+    get { self[_HorizontalSizeClassKey.self] }
+    set { self[_HorizontalSizeClassKey.self] = newValue }
+  }
+
+  public var verticalSizeClass: UserInterfaceSizeClass? {
+    get { self[_VerticalSizeClassKey.self] }
+    set { self[_VerticalSizeClassKey.self] = newValue }
   }
 }
 
@@ -73,13 +127,36 @@ public struct EnvironmentValues {
     drawsDesktopControls = true
   }
 
+  private(set) var viewportHeight: Double = 0
+
+  /// Populates dynamic horizontal and vertical size classes from the active
+  /// viewport size unless explicitly overridden in this environment.
+  package mutating func applyViewportSize(_ size: Size) {
+    viewportHeight = size.height
+    let resolved = UserInterfaceSizeClass.resolve(
+      for: size,
+      drawsDesktopControls: drawsDesktopControls
+    )
+    if values[ObjectIdentifier(_HorizontalSizeClassKey.self)] == nil {
+      self[_HorizontalSizeClassKey.self] = resolved.horizontal
+    }
+    if values[ObjectIdentifier(_VerticalSizeClassKey.self)] == nil {
+      self[_VerticalSizeClassKey.self] = resolved.vertical
+    }
+  }
+
   var objects: [ObjectIdentifier: AnyObject] = [:]
   private var values: [ObjectIdentifier: Any] = [:]
   public var foregroundColor: Color?
   public var isEnabled: Bool
   public var layoutDirection: LayoutDirection = .leftToRight
   public var colorScheme: ColorScheme = .light
-  public var tint: Color = .blue
+  // Untinted switches use the system green. Explicit blue must remain distinguishable.
+  private(set) var explicitTint: Color?
+  public var tint: Color {
+    get { explicitTint ?? .blue }
+    set { explicitTint = newValue }
+  }
   public var locale: Locale {
     get { self[LocaleKey.self] }
     set { self[LocaleKey.self] = newValue }
@@ -115,6 +192,7 @@ public struct EnvironmentValues {
     get { self[TextCaseKey.self] }
     set { self[TextCaseKey.self] = newValue }
   }
+  var hasFocusedEditor = false
   public var safeAreaInsets: EdgeInsets = .zero
 
   /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked
@@ -152,9 +230,10 @@ public struct EnvironmentValues {
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,
       colorScheme == other.colorScheme,
-      tint == other.tint,
+      explicitTint == other.explicitTint,
       font == other.font,
       accessibilityReduceMotion == other.accessibilityReduceMotion,
+      hasFocusedEditor == other.hasFocusedEditor,
       safeAreaInsets == other.safeAreaInsets,
       objects.count == other.objects.count,
       values.count == other.values.count

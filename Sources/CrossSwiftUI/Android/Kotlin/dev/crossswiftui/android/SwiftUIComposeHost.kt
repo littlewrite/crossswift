@@ -24,34 +24,59 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
+import kotlinx.coroutines.launch
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -66,21 +91,33 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -118,16 +155,161 @@ import kotlin.math.roundToInt
 /// chrome follows it instead of the device setting, so a forced-dark editor
 /// keeps dark switches and sliders on a light device.
 internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
+private val LocalParentOpacity = staticCompositionLocalOf { 1f }
+
+// Composed hit areas and list rows use a uniform highlight. Controls with
+// custom press animations opt out of indications at their clickable modifier.
+private data class SwiftUIPressIndication(val highlight: Boolean) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PressNode(interactionSource, highlight)
+
+    private class PressNode(val source: InteractionSource, val highlight: Boolean) : Modifier.Node(), DrawModifierNode {
+        private var pressed = false
+        private var focused = false
+
+        override fun onAttach() {
+            coroutineScope.launch {
+                val active = mutableSetOf<PressInteraction.Press>()
+                source.interactions.collect { event ->
+                    when (event) {
+                        is PressInteraction.Press -> active.add(event)
+                        is PressInteraction.Release -> active.remove(event.press)
+                        is PressInteraction.Cancel -> active.remove(event.press)
+                        is FocusInteraction.Focus -> focused = true
+                        is FocusInteraction.Unfocus -> focused = false
+                        else -> return@collect
+                    }
+                    pressed = active.isNotEmpty()
+                    invalidateDraw()
+                }
+            }
+        }
+
+        override fun onDetach() {
+            pressed = false
+            focused = false
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            val radius = CornerRadius(if (size.height <= 44.dp.roundToPx()) size.minDimension / 2 else 10.dp.toPx())
+            if (highlight && pressed) drawRoundRect(Color(0x28787880), cornerRadius = radius)
+            if (focused) drawRoundRect(Color(0xFF007AFF), cornerRadius = radius, style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+// The large title and the inline title follow the same destination's scroll state.
+private val LocalNavigationScroll = staticCompositionLocalOf<ScrollState?> { null }
+
+@Composable
+private fun isNavigationTitleCollapsed(scroll: ScrollState?, height: Int, density: Float): Boolean {
+    val threshold = height * density * 0.75f
+    val collapsed by remember(scroll, threshold) {
+        derivedStateOf { scroll != null && scroll.value >= threshold }
+    }
+    return collapsed
+}
+
+// ScrollState stops at zero. Consume just the remaining downward drag so that
+// the pinned drawer and the scrolling title share one resisted translation.
+private class DrawerPull(private val scroll: ScrollState, private val limit: Float) : NestedScrollConnection {
+    private var drag by mutableFloatStateOf(0f)
+    val displacement: Float get() = limit * drag / (2f * limit + drag)
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y <= 0f || scroll.value != 0) return Offset.Zero
+        drag += available.y
+        return Offset(0f, available.y)
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (drag <= 0f || available.y >= 0f) return Offset.Zero
+        val delta = max(-drag, available.y)
+        drag += delta
+        return Offset(0f, delta)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity =
+        if (drag > 0f) Velocity(0f, available.y) else Velocity.Zero
+
+    suspend fun release() {
+        if (drag > 0f) animate(drag, 0f, animationSpec = spring(stiffness = 400f)) { value, _ ->
+            drag = value.coerceAtLeast(0f)
+        }
+    }
+}
+
+// Record the page once. Only the narrow strips behind the bars need a blur.
+// The gradient also keeps controls legible when hardware blur is unavailable.
+private fun Modifier.scrollEdgeEffect(
+    top: Dp, drawer: Dp, bottom: Dp, title: Dp, scroll: ScrollState, surface: Color,
+): Modifier = drawWithCache {
+    val page = obtainGraphicsLayer()
+    val radius = 6.dp.toPx()
+    val feather = 24.dp.toPx()
+    val topExtent = if (top > 0.dp) top.toPx() + 8.dp.toPx() else 0f
+    val bottomExtent = if (bottom > 0.dp) bottom.toPx() + 6.dp.toPx() else 0f
+    val blur = BlurEffect(radius, radius, TileMode.Clamp)
+    val topLayer = obtainGraphicsLayer().apply { renderEffect = blur }
+    val bottomLayer = obtainGraphicsLayer().apply { renderEffect = blur }
+    onDrawWithContent {
+        val offset = scroll.value.toFloat()
+        val behindTop = topExtent > 0f && offset > 0f
+        val behindBottom = bottomExtent > 0f && scroll.canScrollForward
+        if (!behindTop && !behindBottom) {
+            drawContent()
+            return@onDrawWithContent
+        }
+        page.record { this@onDrawWithContent.drawContent() }
+        drawLayer(page)
+        fun drawEdge(atTop: Boolean, extent: Float, strength: Float) {
+            val strip = extent.coerceIn(1f, max(1f, size.height / 2))
+            val y = if (atTop) 0f else size.height - strip
+            val layer = if (atTop) topLayer else bottomLayer
+            val fade = min(feather, strip)
+            if (blur.isSupported()) {
+                // Fade the actual blurred pixels as well as the tint. A rectangular
+                // blur alone produces a hard cut through text near the scroll edge.
+                layer.record(size = IntSize(size.width.roundToInt(), strip.roundToInt().coerceAtLeast(1))) {
+                    drawRect(surface)
+                    translate(top = -y) { drawLayer(page) }
+                    val mask = if (atTop) {
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = size.height - fade)
+                    } else {
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black), endY = fade)
+                    }
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+                layer.alpha = strength
+                translate(top = y) { drawLayer(layer) }
+            }
+            val stops = if (atTop) {
+                arrayOf(0f to surface, 0.75f to surface.copy(alpha = 0.84f), 1f to Color.Transparent)
+            } else {
+                arrayOf(0f to Color.Transparent, 0.58f to surface.copy(alpha = 0.72f), 1f to surface)
+            }
+            clipRect(top = y, bottom = y + strip) {
+                drawRect(Brush.verticalGradient(*stops, startY = y, endY = y + strip), alpha = strength)
+            }
+        }
+        if (behindTop) {
+            val pinned = ((offset - title.toPx()) / feather).coerceIn(0f, 1f)
+            drawEdge(true, topExtent - drawer.toPx() * (1f - pinned), (offset / feather).coerceAtMost(1f))
+        }
+        if (behindBottom) {
+            drawEdge(false, bottomExtent, ((scroll.maxValue - offset) / feather).coerceIn(0f, 1f))
+        }
+    }
+}
 
 /// Node path prefix for images whose bytes live in SwiftUI's ImageFrameStore.
 private const val MEM_IMAGE_PREFIX = "mem://"
 
-/** Presents one Swift renderer inside a bounded Compose layout with dual Android/iOS styling. */
+/** Presents one Swift renderer inside a bounded Compose layout with faithful iOS 1:1 UI/UX. */
 @Keep
 class SwiftUIComposeHost(
     private var handle: Long,
-    initialStyle: AndroidUIStyle = AndroidUIStyle.ANDROID_NATIVE,
-    private val showStyleSwitcher: Boolean = false,
     private val onOpenURL: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     private var controls by mutableStateOf(emptyList<Control>())
@@ -137,13 +319,27 @@ class SwiftUIComposeHost(
     private var rootOrder: List<String> = emptyList()
     private var sessionGeneration: Long = -1L
     private var isRequestingFullSync: Boolean = false
-    var uiStyle by mutableStateOf(initialStyle)
-        private set
     var rootBackground by mutableStateOf<Color?>(null)
         private set
+    var themeAccent by mutableStateOf<Color?>(null)
+        private set
+    var themeDark by mutableStateOf<Boolean?>(null)
+        private set
+
+    fun resolveMaterialColorScheme(systemDark: Boolean): ColorScheme =
+        buildCrossSwiftMaterialColorScheme(
+            dark = themeDark ?: systemDark,
+            accent = themeAccent,
+            surface = rootBackground,
+        )
     private var areSystemBarsHidden by mutableStateOf(false)
     private val activeNativeSurfaces = HashMap<Int, NativeSurfaceHolder>()
-    private var bottomSystemBarInsetDp by mutableStateOf(0.dp)
+    private var safeTopInsetDp by mutableStateOf(0.dp)
+    private var safeLeftInsetDp by mutableStateOf(0.dp)
+    private var safeBottomInsetDp by mutableStateOf(0.dp)
+    private var safeRightInsetDp by mutableStateOf(0.dp)
+    private var viewportWidthDp by mutableStateOf(0.0)
+    private var viewportHeightDp by mutableStateOf(0.0)
     private var textMetrics: TextMetrics? = null
     private var hostContext: Context? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -159,16 +355,6 @@ class SwiftUIComposeHost(
     init {
         requireMainThread()
         require(handle != 0L) { "Missing Swift renderer" }
-    }
-
-    fun setUIStyle(style: AndroidUIStyle) {
-        requireMainThread()
-        uiStyle = style
-    }
-
-    fun toggleUIStyle() {
-        requireMainThread()
-        uiStyle = if (uiStyle == AndroidUIStyle.IOS) AndroidUIStyle.ANDROID_NATIVE else AndroidUIStyle.IOS
     }
 
     /** Called from Swift (potentially off the UI thread) when async state/task/observable writes occur. */
@@ -299,9 +485,83 @@ class SwiftUIComposeHost(
         }
     }
 
+    private data class EdgeBleed(
+        val top: Double = 0.0,
+        val left: Double = 0.0,
+        val bottom: Double = 0.0,
+        val right: Double = 0.0,
+        val drawer: Double = 0.0,
+    ) {
+        val isNonZero: Boolean get() = top > 0.0 || left > 0.0 || bottom > 0.0 || right > 0.0
+    }
+
+    private fun computeEdgeBleed(
+        frame: Control,
+        screenOriginX: Double,
+        screenOriginY: Double,
+        allowSafeAreaBleed: Boolean,
+    ): EdgeBleed {
+        if (!allowSafeAreaBleed) return EdgeBleed()
+        val topInset = safeTopInsetDp.value.toDouble()
+        val leftInset = safeLeftInsetDp.value.toDouble()
+        val bottomInset = safeBottomInsetDp.value.toDouble()
+        val rightInset = safeRightInsetDp.value.toDouble()
+        if (topInset <= 0.5 && leftInset <= 0.5 && bottomInset <= 0.5 && rightInset <= 0.5) {
+            return EdgeBleed()
+        }
+        val vpW = viewportWidthDp
+        val vpH = viewportHeightDp
+        val sx = screenOriginX + frame.x
+        val sy = screenOriginY + frame.y
+        val sMaxX = sx + frame.width
+        val sMaxY = sy + frame.height
+        val eps = 2.5
+
+        val atTop = topInset > 0.5 && kotlin.math.abs(sy - topInset) <= eps
+        val atLeft = leftInset > 0.5 && kotlin.math.abs(sx - leftInset) <= eps
+        val atBottom = bottomInset > 0.5 && vpH > 0.0 && kotlin.math.abs(sMaxY - (vpH - bottomInset)) <= eps
+        val atRight = rightInset > 0.5 && vpW > 0.0 && kotlin.math.abs(sMaxX - (vpW - rightInset)) <= eps
+
+        return when (frame.kind) {
+            "navBar" -> EdgeBleed(
+                top = if (atTop) topInset else 0.0,
+                left = if (atLeft) leftInset else 0.0,
+                right = if (atRight) rightInset else 0.0,
+            )
+            "tabBar", "bottomBar" -> EdgeBleed(
+                left = if (atLeft) leftInset else 0.0,
+                bottom = if (atBottom) bottomInset else 0.0,
+                right = if (atRight) rightInset else 0.0,
+            )
+            "navStack" -> EdgeBleed(
+                top = if (atTop) topInset else 0.0,
+                left = if (atLeft) leftInset else 0.0,
+                bottom = if (atBottom) bottomInset else 0.0,
+                right = if (atRight) rightInset else 0.0,
+            )
+            "scroll" -> EdgeBleed(
+                top = if (frame.scrollVertical && atTop) topInset else 0.0,
+                left = if (frame.scrollHorizontal && atLeft) leftInset else 0.0,
+                bottom = if (frame.scrollVertical && atBottom) bottomInset else 0.0,
+                right = if (frame.scrollHorizontal && atRight) rightInset else 0.0,
+            )
+            "tabContent", "clip" -> if (frame.cornerRadius == 0.0) {
+                EdgeBleed(
+                    top = if (atTop) topInset else 0.0,
+                    left = if (atLeft) leftInset else 0.0,
+                    bottom = if (atBottom) bottomInset else 0.0,
+                    right = if (atRight) rightInset else 0.0,
+                )
+            } else {
+                EdgeBleed()
+            }
+            else -> EdgeBleed()
+        }
+    }
+
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun Content(modifier: Modifier = Modifier, bottomSystemBarInset: Dp = 0.dp) {
-        bottomSystemBarInsetDp = bottomSystemBarInset
         hostContext = LocalContext.current
         var viewport by remember(this) { mutableStateOf(IntSize.Zero) }
         val measurer = rememberTextMeasurer()
@@ -310,11 +570,13 @@ class SwiftUIComposeHost(
         val dark = isSystemInDarkTheme()
         val metrics = remember(measurer, density) { TextMetrics(measurer, density) }
 
-        val safeDrawing = WindowInsets.safeDrawing
-        val rawTopDp = with(density) { safeDrawing.getTop(density).toDp().value.toDouble() }
-        val rawLeftDp = with(density) { safeDrawing.getLeft(density, layoutDirection).toDp().value.toDouble() }
-        val rawBottomDp = with(density) { safeDrawing.getBottom(density).toDp().value.toDouble() }
-        val rawRightDp = with(density) { safeDrawing.getRight(density, layoutDirection).toDp().value.toDouble() }
+        val systemSafeArea = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val rawTopDp = with(density) { systemSafeArea.getTop(density).toDp().value.toDouble() }
+        val rawLeftDp = with(density) { systemSafeArea.getLeft(density, layoutDirection).toDp().value.toDouble() }
+        val rawBottomDp = with(density) {
+            max(systemSafeArea.getBottom(density).toDp().value.toDouble(), bottomSystemBarInset.value.toDouble())
+        }
+        val rawRightDp = with(density) { systemSafeArea.getRight(density, layoutDirection).toDp().value.toDouble() }
         val isLandscapeViewport = viewport.width > viewport.height
         var cachedSafeInsets by remember(this, isLandscapeViewport) {
             mutableStateOf(doubleArrayOf(rawTopDp, rawLeftDp, rawBottomDp, rawRightDp))
@@ -328,6 +590,14 @@ class SwiftUIComposeHost(
             ) {
                 cachedSafeInsets = doubleArrayOf(rawTopDp, rawLeftDp, rawBottomDp, rawRightDp)
             }
+        }
+        safeTopInsetDp = if (areSystemBarsHidden) 0.dp else cachedSafeInsets[0].dp
+        safeLeftInsetDp = if (areSystemBarsHidden) 0.dp else cachedSafeInsets[1].dp
+        safeBottomInsetDp = if (areSystemBarsHidden) 0.dp else cachedSafeInsets[2].dp
+        safeRightInsetDp = if (areSystemBarsHidden) 0.dp else cachedSafeInsets[3].dp
+        if (viewport.width > 0 && viewport.height > 0) {
+            viewportWidthDp = viewport.width / density.density.toDouble()
+            viewportHeightDp = viewport.height / density.density.toDouble()
         }
 
         // Mount after Compose has measured the viewport, outside its measure/layout pass.
@@ -378,8 +648,22 @@ class SwiftUIComposeHost(
         }
 
         val snapshot = controls
+        val effectiveDark = themeDark ?: dark
         Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }) {
-            RenderNodeList(snapshot, metrics, Modifier.fillMaxSize())
+            CompositionLocalProvider(
+                LocalCrossSwiftDark provides effectiveDark,
+                LocalIndication provides SwiftUIPressIndication(highlight = true),
+                LocalRippleConfiguration provides null,
+            ) {
+                RenderNodeList(
+                    nodes = snapshot,
+                    metrics = metrics,
+                    modifier = Modifier.fillMaxSize(),
+                    screenOriginX = 0.0,
+                    screenOriginY = 0.0,
+                    allowSafeAreaBleed = true,
+                )
+            }
         }
     }
 
@@ -388,21 +672,94 @@ class SwiftUIComposeHost(
         nodes: List<Control>,
         metrics: TextMetrics,
         modifier: Modifier = Modifier,
+        screenOriginX: Double = 0.0,
+        screenOriginY: Double = 0.0,
+        childOffsetX: Double = 0.0,
+        childOffsetY: Double = 0.0,
+        allowSafeAreaBleed: Boolean = false,
+        containerHeight: Double = 0.0,
+        bottomOverlap: Double = 0.0,
     ) {
         val density = metrics.density
+        // Swift measures the unobstructed viewport. Extend only the primary scroll
+        // surface under the bars and reinsert those insets inside its scroll range.
+        val tabBar = if (allowSafeAreaBleed) nodes.firstOrNull { it.kind == "tabBar" } else null
+        val navBar = if (containerHeight > 0) nodes.firstOrNull { it.kind == "navBar" } else null
+        val drawer = if (navBar == null) null else nodes.firstOrNull {
+            it.kind == "searchField" && it.styleName == "navigationBarDrawer.always"
+        }
+        val pageScroll = if (drawer != null) LocalNavigationScroll.current else null
+        val pull = if (pageScroll != null && navBar?.styleName == "collapsible") {
+            val connection = remember(pageScroll, density) { DrawerPull(pageScroll, 180f * density.density) }
+            val scrolling = pageScroll.isScrollInProgress
+            LaunchedEffect(connection, scrolling) {
+                if (!scrolling) connection.release()
+            }
+            connection
+        } else null
+        val bleeds = nodes.map { frame ->
+            val safe = computeEdgeBleed(
+                frame = frame,
+                screenOriginX = screenOriginX + childOffsetX,
+                screenOriginY = screenOriginY + childOffsetY,
+                allowSafeAreaBleed = allowSafeAreaBleed,
+            )
+            val bottom = frame.y + frame.height
+            val reachesBottom = containerHeight > 0 && kotlin.math.abs(bottom - containerHeight) < 2.5
+            when {
+                frame.kind == "tabContent" && tabBar != null && bottom <= tabBar.y + 1 -> {
+                    val barBottom = tabBar.y + tabBar.height
+                    val inset = if (kotlin.math.abs(screenOriginY + childOffsetY + barBottom -
+                        (viewportHeightDp - safeBottomInsetDp.value)) <= 2.5) safeBottomInsetDp.value else 0f
+                    safe.copy(bottom = barBottom - bottom + inset)
+                }
+                frame.kind == "navStack" && reachesBottom -> safe.copy(bottom = max(safe.bottom, bottomOverlap))
+                frame.kind == "scroll" && frame.scrollVertical -> {
+                    val gap = if (navBar != null) frame.y - navBar.y - navBar.height else 0.0
+                    val belowDrawer = navBar != null && drawer != null && gap > 0 && drawer.y >= navBar.y + navBar.height - 1 &&
+                        drawer.y + drawer.height <= frame.y + 1
+                    val belowBar = navBar != null && (kotlin.math.abs(gap) < 2.5 || belowDrawer)
+                    safe.copy(
+                        top = if (belowBar) frame.y + childOffsetY else safe.top,
+                        bottom = if (reachesBottom) max(safe.bottom, bottomOverlap) else safe.bottom,
+                        drawer = if (belowDrawer) gap else 0.0,
+                    )
+                }
+                else -> safe
+            }
+        }
         Layout(
             modifier = modifier,
             content = {
-                nodes.forEach { control ->
-                    key(control.key) { RenderControl(control, metrics) }
+                nodes.forEachIndexed { index, control ->
+                    val bleed = bleeds[index]
+                    val childScreenX = screenOriginX + childOffsetX + control.x - bleed.left
+                    val childScreenY = screenOriginY + childOffsetY + control.y - bleed.top
+                    key(control.key) {
+                        RenderControl(
+                            control = control,
+                            metrics = metrics,
+                            bleed = bleed,
+                            drawerPull = if (bleed.drawer > 0) pull else null,
+                            screenOriginX = childScreenX,
+                            screenOriginY = childScreenY,
+                            allowSafeAreaBleed = allowSafeAreaBleed,
+                        )
+                    }
                 }
             },
         ) { children, constraints ->
             val scale = density.density
             val placeables = children.mapIndexed { index, child ->
                 val frame = nodes[index]
-                val width = (frame.width * scale).roundToInt().coerceAtLeast(0)
-                val height = (frame.height * scale).roundToInt().coerceAtLeast(0)
+                val bleed = bleeds[index]
+                var width = ((frame.width + bleed.left + bleed.right) * scale).roundToInt().coerceAtLeast(0)
+                val height = ((frame.height + bleed.top + bleed.bottom) * scale).roundToInt().coerceAtLeast(0)
+                // Material 3 graphical DatePicker needs ~320dp+ to display all 7 weekday columns cleanly.
+                if (frame.kind == "datePicker" && frame.styleName == "graphical" && constraints.hasBoundedWidth) {
+                    val avail = (constraints.maxWidth - ((frame.x + childOffsetX - bleed.left) * scale).roundToInt()).coerceAtLeast(width)
+                    width = minOf(avail, maxOf(width, (344 * scale).roundToInt()))
+                }
                 child.measure(Constraints.fitPrioritizingWidth(width, width, height, height))
             }
             val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
@@ -410,7 +767,16 @@ class SwiftUIComposeHost(
             layout(layoutW, layoutH) {
                 placeables.forEachIndexed { index, child ->
                     val frame = nodes[index]
-                    child.place((frame.x * scale).roundToInt(), (frame.y * scale).roundToInt())
+                    val bleed = bleeds[index]
+                    val drawerOffset = if (frame === drawer && navBar?.styleName == "collapsible") {
+                        ((navBar.intValue * scale).roundToInt() - (pageScroll?.value ?: 0)).coerceAtLeast(0)
+                    } else 0
+                    child.place(
+                        ((frame.x + childOffsetX - bleed.left) * scale).roundToInt(),
+                        ((frame.y + childOffsetY - bleed.top) * scale).roundToInt() + drawerOffset +
+                            (if (frame === drawer) pull?.displacement?.roundToInt() ?: 0 else 0),
+                        zIndex = if (frame === navBar || frame === drawer) 1f else 0f,
+                    )
                 }
             }
         }
@@ -495,7 +861,15 @@ class SwiftUIComposeHost(
     }
 
     @Composable
-    private fun RenderControl(control: Control, metrics: TextMetrics) {
+    private fun RenderControl(
+        control: Control,
+        metrics: TextMetrics,
+        bleed: EdgeBleed = EdgeBleed(),
+        drawerPull: DrawerPull? = null,
+        screenOriginX: Double = 0.0,
+        screenOriginY: Double = 0.0,
+        allowSafeAreaBleed: Boolean = false,
+    ) {
         var baseModifier: Modifier = Modifier
         if (control.shadowColor != null && control.shadowRadius > 0.0) {
             val shape = RoundedCornerShape(control.cornerRadius.dp)
@@ -526,19 +900,25 @@ class SwiftUIComposeHost(
         if (control.blurRadius > 0.1f) {
             baseModifier = baseModifier.blur(control.blurRadius.dp)
         }
-        baseModifier = baseModifier.alpha(control.opacity).semantics {
+        // Swift includes ancestor opacity in each snapshot. Compose already
+        // composites children through their parent's layer, so apply only the ratio.
+        val parentOpacity = LocalParentOpacity.current
+        val alpha = if (parentOpacity > 0f) (control.opacity / parentOpacity).coerceIn(0f, 1f) else 0f
+        baseModifier = baseModifier.alpha(alpha).semantics {
             if (control.accessibilityLabel.isNotEmpty()) contentDescription = control.accessibilityLabel
             if (control.accessibilityHidden) hideFromAccessibility()
         }
         val style = control.font.style()
-        val currentUIStyle = uiStyle
+        val resolvedDark = control.dark ?: LocalCrossSwiftDark.current
 
         CompositionLocalProvider(
-            LocalCrossSwiftDark provides (control.dark ?: isSystemInDarkTheme()),
+            LocalCrossSwiftDark provides resolvedDark,
+            LocalParentOpacity provides control.opacity,
         ) {
         when (control.kind) {
             "scroll" -> {
-                val vScroll = rememberScrollState()
+                val hasTitle = control.styleName == "navigationTitle"
+                val vScroll = (if (hasTitle) LocalNavigationScroll.current else null) ?: rememberScrollState()
                 val hScroll = rememberScrollState()
                 val densityPx = metrics.density.density
                 LaunchedEffect(control.scrollOffsetY) {
@@ -557,25 +937,68 @@ class SwiftUIComposeHost(
                         }
                     }
                 }
-                var scrollMod = baseModifier.fillMaxSize().clipToBounds()
-                // A disabled scroll container (e.g. a hidden hit-testing overlay)
-                // must not keep scrollable pointer input above the live page.
-                if (control.enabled) {
-                    if (control.scrollVertical) {
-                        scrollMod = scrollMod.verticalScroll(vScroll)
-                    }
-                    if (control.scrollHorizontal) {
-                        scrollMod = scrollMod.horizontalScroll(hScroll)
+                var scrollMod = baseModifier.fillMaxSize()
+                if (bleed.isNonZero && control.background != null && control.background.alpha > 0f) {
+                    scrollMod = scrollMod.background(control.background)
+                }
+                scrollMod = scrollMod.clipToBounds()
+                if (control.scrollVertical && (bleed.top > 0 || bleed.bottom > 0)) {
+                    scrollMod = scrollMod.scrollEdgeEffect(
+                        top = bleed.top.dp, drawer = bleed.drawer.dp, bottom = bleed.bottom.dp,
+                        title = if (hasTitle) control.intValue.dp else 0.dp, scroll = vScroll,
+                        surface = if (resolvedDark) Color.Black else Color(0xFFF2F2F7),
+                    )
+                }
+                // A sheet disables input on the underlying page. Keep the scroll
+                // layout mounted so its content and navigation title stay in sync.
+                if (control.scrollVertical) {
+                    if (drawerPull != null) scrollMod = scrollMod.nestedScroll(drawerPull)
+                    scrollMod = scrollMod.verticalScroll(vScroll, enabled = control.enabled)
+                    if (drawerPull != null) {
+                        scrollMod = scrollMod.graphicsLayer { translationY = drawerPull.displacement }
                     }
                 }
-                val contentW = control.contentWidth.coerceAtLeast(control.width).dp
-                val extraBottom = if (control.scrollVertical) bottomSystemBarInsetDp else 0.dp
-                val contentH = control.contentHeight.coerceAtLeast(control.height).dp + extraBottom
-                Box(modifier = scrollMod) {
+                if (control.scrollHorizontal) {
+                    scrollMod = scrollMod.horizontalScroll(hScroll, enabled = control.enabled)
+                }
+                val contentW = (control.contentWidth.coerceAtLeast(control.width) + bleed.left + bleed.right).dp
+                val contentH = (control.contentHeight.coerceAtLeast(control.height) + bleed.bottom).dp
+                Column(modifier = scrollMod) {
+                    if (bleed.top > bleed.drawer) Spacer(Modifier.height((bleed.top - bleed.drawer).dp))
+                    if (hasTitle) {
+                        // Keep the scroll extent stable when the inline label takes over.
+                        val titleSpace = Modifier.height(control.intValue.dp)
+                        if (isNavigationTitleCollapsed(vScroll, control.intValue, densityPx)) {
+                            Spacer(titleSpace)
+                        } else {
+                            NavigationLargeTitle(control.title.orEmpty(), titleSpace)
+                        }
+                    }
+                    if (bleed.drawer > 0) Spacer(Modifier.height(bleed.drawer.dp))
                     RenderNodeList(
                         nodes = control.children,
                         metrics = metrics,
                         modifier = Modifier.width(contentW).height(contentH),
+                        childOffsetX = bleed.left,
+                        allowSafeAreaBleed = false,
+                    )
+                }
+            }
+
+            "tabContent" -> {
+                val tabs = rememberSaveableStateHolder()
+                tabs.SaveableStateProvider(control.intValue) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = baseModifier.fillMaxSize().clipToBounds(),
+                        screenOriginX = screenOriginX,
+                        screenOriginY = screenOriginY,
+                        childOffsetX = bleed.left,
+                        childOffsetY = bleed.top,
+                        containerHeight = control.height,
+                        bottomOverlap = bleed.bottom,
+                        allowSafeAreaBleed = allowSafeAreaBleed,
                     )
                 }
             }
@@ -591,6 +1014,11 @@ class SwiftUIComposeHost(
                         nodes = control.children,
                         metrics = metrics,
                         modifier = Modifier.fillMaxSize(),
+                        screenOriginX = screenOriginX,
+                        screenOriginY = screenOriginY,
+                        childOffsetX = bleed.left,
+                        childOffsetY = bleed.top,
+                        allowSafeAreaBleed = allowSafeAreaBleed && control.cornerRadius == 0.0,
                     )
                 }
             }
@@ -601,28 +1029,18 @@ class SwiftUIComposeHost(
                         nodes = control.children,
                         metrics = metrics,
                         modifier = Modifier.fillMaxSize(),
+                        screenOriginX = screenOriginX,
+                        screenOriginY = screenOriginY,
+                        allowSafeAreaBleed = allowSafeAreaBleed,
                     )
                 }
             }
 
             "shape" -> {
-                var fill = control.background ?: control.color.takeIf { it != Color.Unspecified }
+                val fill = control.background ?: control.color.takeIf { it != Color.Unspecified }
                 val stroke = control.borderColor
                 val borderW = control.borderWidth
                 val radiusDp = control.cornerRadius
-
-                // In Android Native (Material 3) mode, map iOS grouped canvas & 26pt grouped cards to native M3 OutlinedCard / theme background.
-                if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE && fill != null) {
-                    val isIosLightCanvas = fill == Color(0xFFF2F2F7)
-                    val isIosGroupedCard = (fill == Color.White || fill == Color(0xFF1C1C1E)) && radiusDp >= 22.0
-                    if (isIosGroupedCard) {
-                        RenderMaterial3SectionCard(modifier = baseModifier)
-                        return@CompositionLocalProvider
-                    }
-                    if (isIosLightCanvas) {
-                        fill = MaterialTheme.colorScheme.background
-                    }
-                }
 
                 val strokePx = with(metrics.density) { borderW.dp.toPx() }
                 val radiusPx = with(metrics.density) { radiusDp.dp.toPx() }
@@ -638,12 +1056,11 @@ class SwiftUIComposeHost(
             }
 
             "divider" -> {
-                RenderDualStyleDivider(uiStyle = currentUIStyle, modifier = baseModifier)
+                RenderDivider(modifier = baseModifier)
             }
 
             "checkbox" -> {
-                RenderDualStyleCheckbox(
-                    uiStyle = currentUIStyle,
+                RenderCheckbox(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -655,8 +1072,7 @@ class SwiftUIComposeHost(
             }
 
             "menu" -> {
-                RenderDualStyleMenu(
-                    uiStyle = currentUIStyle,
+                RenderMenu(
                     title = control.title ?: "",
                     items = control.items,
                     selectedIndex = control.intValue,
@@ -672,11 +1088,14 @@ class SwiftUIComposeHost(
             "navStack" -> {
                 val pageKey = control.subtitle ?: "0"
                 val depth = control.intValue
-                val pageBg = if (currentUIStyle == AndroidUIStyle.IOS) Color(0xFFF2F2F7) else MaterialTheme.colorScheme.background
+                val darkNav = control.dark ?: LocalCrossSwiftDark.current
+                val pageBg = if (darkNav) Color.Black else Color(0xFFF2F2F7)
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val pageCache = remember { mutableStateMapOf<String, List<Control>>() }
-                val depthStack = remember { mutableListOf("0") }
+                // Save the Swift page keys with the NavController. Otherwise returning to a
+                // tab with a restored detail route pushes that same detail a second time.
+                val depthStack = rememberSaveable { arrayListOf("0") }
                 pageCache[pageKey] = control.children
 
                 // Sync native system Back / predictive back pops from NavHost back into SwiftUI NavigationStack.
@@ -721,9 +1140,9 @@ class SwiftUIComposeHost(
                         }
                     } else if (depth > depthStack.size - 1) {
                         depthStack.add(pageKey)
-                        navController.navigate("detail/$pageKey") {
-                            launchSingleTop = true
-                        }
+                        // All details share a route template. Single-top would replace
+                        // the preceding detail and make system Back skip a level.
+                        navController.navigate("detail/${Uri.encode(pageKey)}")
                     } else if (depth < depthStack.size - 1) {
                         while (depthStack.size - 1 > depth && depthStack.size > 1) {
                             depthStack.removeAt(depthStack.lastIndex)
@@ -731,48 +1150,45 @@ class SwiftUIComposeHost(
                         }
                     } else if (pageKey != currentKey) {
                         depthStack[depthStack.lastIndex] = pageKey
-                        navController.navigate("detail/$pageKey") {
-                            popUpTo("detail/$currentKey") { inclusive = true }
-                            launchSingleTop = true
+                        navController.navigate("detail/${Uri.encode(pageKey)}") {
+                            popUpTo("detail/{key}") { inclusive = true }
                         }
                     }
                 }
 
+                val renderPage: @Composable (String) -> Unit = { key ->
+                    CompositionLocalProvider(LocalNavigationScroll provides rememberScrollState()) {
+                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
+                            RenderNodeList(
+                                nodes = pageCache[key] ?: emptyList(),
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                                screenOriginX = screenOriginX,
+                                screenOriginY = screenOriginY,
+                                childOffsetX = bleed.left,
+                                childOffsetY = bleed.top,
+                                containerHeight = control.height,
+                                bottomOverlap = bleed.bottom,
+                                allowSafeAreaBleed = allowSafeAreaBleed,
+                            )
+                        }
+                    }
+                }
                 NavHost(
                     navController = navController,
                     startDestination = "home",
                     modifier = baseModifier.fillMaxSize().background(pageBg),
                 ) {
-                    composable("home") {
-                        val nodes = pageCache["0"] ?: emptyList()
-                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
-                            RenderNodeList(
-                                nodes = nodes,
-                                metrics = metrics,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                    composable("detail/{key}") { backStackEntry ->
-                        val key = backStackEntry.arguments?.getString("key") ?: "0"
-                        val nodes = pageCache[key] ?: emptyList()
-                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
-                            RenderNodeList(
-                                nodes = nodes,
-                                metrics = metrics,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
+                    composable("home") { renderPage("0") }
+                    composable("detail/{key}") { entry ->
+                        renderPage(entry.arguments?.getString("key") ?: "0")
                     }
                 }
             }
 
             "listItem" -> {
-                val hitNode = control.children.lastOrNull { it.kind == "hitArea" }
-                val nonHitChildren = if (hitNode != null) {
-                    control.children.filter { it !== hitNode }
-                } else {
-                    control.children
+                val hitNode = control.children.lastOrNull {
+                    it.kind == "hitArea" && it.width >= control.width * 0.7
                 }
                 val clickModifier = if (hitNode != null && hitNode.enabled) {
                     baseModifier
@@ -783,103 +1199,64 @@ class SwiftUIComposeHost(
                 } else {
                     baseModifier.fillMaxSize()
                 }
-
-                if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE) {
-                    val textNodes = nonHitChildren.filter { it.kind == "text" }
-                    val headlineNode = if (textNodes.size == 1) textNodes.first() else null
-                    val trailingNode = if (headlineNode != null) {
-                        nonHitChildren.lastOrNull {
-                            it.kind == "vector" && it.x > headlineNode.x
-                        }
-                    } else null
-
-                    if (hitNode != null && headlineNode != null && trailingNode != null) {
-                        val leadingNodes = nonHitChildren.filter {
-                            it !== headlineNode && it !== trailingNode && it.x < headlineNode.x
-                        }
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = headlineNode.text,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            leadingContent = if (leadingNodes.isNotEmpty()) {
-                                {
-                                    val minX = leadingNodes.minOf { it.x }
-                                    val minY = leadingNodes.minOf { it.y }
-                                    val maxX = leadingNodes.maxOf { it.x + it.width }
-                                    val maxY = leadingNodes.maxOf { it.y + it.height }
-                                    val shifted = leadingNodes.map { it.copy(x = it.x - minX, y = it.y - minY) }
-                                    RenderNodeList(
-                                        nodes = shifted,
-                                        metrics = metrics,
-                                        modifier = Modifier.width((maxX - minX).dp).height((maxY - minY).dp),
-                                    )
-                                }
-                            } else null,
-                            trailingContent = {
-                                val shifted = listOf(trailingNode.copy(x = 0.0, y = 0.0))
-                                RenderNodeList(
-                                    nodes = shifted,
-                                    metrics = metrics,
-                                    modifier = Modifier.width(trailingNode.width.dp).height(trailingNode.height.dp),
-                                )
-                            },
-                            modifier = clickModifier,
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                            ),
-                        )
-                    } else {
-                        val rowW = control.width.dp
-                        val rowH = control.height.dp
-                        ListItem(
-                            headlineContent = {
-                                Box(
-                                    modifier = Modifier
-                                        .requiredWidth(rowW)
-                                        .requiredHeight(rowH)
-                                ) {
-                                    RenderNodeList(
-                                        nodes = nonHitChildren,
-                                        metrics = metrics,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            },
-                            modifier = clickModifier,
-                            colors = ListItemDefaults.colors(
-                                containerColor = Color.Transparent,
-                            ),
-                        )
-                    }
-                } else {
-                    Box(modifier = clickModifier) {
-                        RenderNodeList(
-                            nodes = nonHitChildren,
-                            metrics = metrics,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                Box(modifier = clickModifier) {
+                    RenderNodeList(
+                        nodes = if (hitNode != null) control.children.filter { it !== hitNode } else control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
             "sheet" -> {
-                val sheetW = control.contentWidth.coerceAtLeast(280.0).dp
-                val sheetH = control.contentHeight.coerceAtLeast(220.0).dp
-                RenderDualStyleSheet(
-                    uiStyle = currentUIStyle,
-                    onDismiss = {
-                        if (handle != 0L) update(nativeDismissPresentation(handle))
-                    },
-                ) {
-                    RenderNodeList(
-                        nodes = control.children,
-                        metrics = metrics,
-                        modifier = Modifier.width(sheetW).height(sheetH),
-                    )
+                val sheetDark = control.dark
+                    ?: control.children.firstNotNullOfOrNull { it.dark }
+                    ?: LocalCrossSwiftDark.current
+                val isFullScreen = control.styleName == "fullScreenCover"
+                if (isFullScreen) {
+                    CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                        RenderFullScreenCover(
+                            dark = sheetDark,
+                            onDismiss = {
+                                if (handle != 0L) update(nativeDismissPresentation(handle))
+                            },
+                        ) {
+                            RenderNodeList(
+                                nodes = control.children,
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                } else {
+                    val maxSheetW = if (viewportWidthDp > 0.0) viewportWidthDp else control.contentWidth
+                    val minSheetW = 280.0.coerceAtMost(maxSheetW)
+                    val sheetW = control.contentWidth.coerceIn(minSheetW, maxSheetW).dp
+                    CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                        RenderSheet(
+                            dark = sheetDark,
+                            sheetWidth = sheetW,
+                            detentCount = control.items.size,
+                            selectedDetentIndex = control.intValue,
+                            showsDragIndicator = control.boolValue,
+                            contentHeightDp = control.contentHeight,
+                            onResize = { delta, ended ->
+                                if (handle != 0L) update(nativeDoubleInput(handle, control.id, delta.toDouble(), ended))
+                            },
+                            onSelectDetent = { idx ->
+                                if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
+                            },
+                            onDismiss = {
+                                if (handle != 0L) update(nativeDismissPresentation(handle))
+                            },
+                        ) { resolvedHeightDp ->
+                            RenderNodeList(
+                                nodes = control.children,
+                                metrics = metrics,
+                                modifier = Modifier.width(sheetW).height(resolvedHeightDp),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -958,10 +1335,31 @@ class SwiftUIComposeHost(
                         val tx = (size.width - vbW * scale) / 2f - vbX * scale
                         val ty = (size.height - vbH * scale) / 2f - vbY * scale
 
-                        for (layer in layers) {
+                        var idx = 0
+                        while (idx < layers.size) {
+                            val layer = layers[idx]
+                            val fillColor = layer.fill
+                            if (fillColor != null && fillColor.alpha > 0f && (layer.stroke == null || layer.stroke.alpha <= 0f)) {
+                                val combined = Path().apply { fillType = PathFillType.EvenOdd }
+                                appendComposePath(combined, layer.commands, scale, tx, ty)
+                                var next = idx + 1
+                                while (next < layers.size) {
+                                    val cand = layers[next]
+                                    if (cand.fill == fillColor && (cand.stroke == null || cand.stroke.alpha <= 0f)) {
+                                        appendComposePath(combined, cand.commands, scale, tx, ty)
+                                        next += 1
+                                    } else {
+                                        break
+                                    }
+                                }
+                                drawPath(path = combined, color = fillColor, style = Fill)
+                                idx = next
+                                continue
+                            }
                             val path = buildComposePath(layer.commands, scale, tx, ty)
-                            if (layer.fill != null && layer.fill.alpha > 0f) {
-                                drawPath(path = path, color = layer.fill, style = Fill)
+                            if (fillColor != null && fillColor.alpha > 0f) {
+                                path.fillType = PathFillType.EvenOdd
+                                drawPath(path = path, color = fillColor, style = Fill)
                             }
                             if (layer.stroke != null && layer.stroke.alpha > 0f) {
                                 val sw = (layer.strokeWidth.toFloat().coerceAtLeast(1f) * scale)
@@ -982,6 +1380,7 @@ class SwiftUIComposeHost(
                                     ),
                                 )
                             }
+                            idx += 1
                         }
                     }
                 } else {
@@ -1020,7 +1419,26 @@ class SwiftUIComposeHost(
                 // Disabled controls must not keep a clickable node in the
                 // Compose tree: hidden `.allowsHitTesting(false)` overlays were
                 // still intercepting taps meant for the page beneath them.
-                val modifier = if (control.enabled) {
+                val modifier = if (control.enabled && control.button) {
+                    // Swift ButtonStyle owns the fill, shape and opacity of its pressed face.
+                    // Keep only the keyboard focus ring on the transparent hit target.
+                    val source = remember(control.id) { MutableInteractionSource() }
+                    val pressed by source.collectIsPressedAsState()
+                    if (pressed) {
+                        DisposableEffect(control.id) {
+                            if (handle != 0L) update(nativePress(handle, control.id, true))
+                            onDispose {
+                                if (handle != 0L) update(nativePress(handle, control.id, false))
+                            }
+                        }
+                    }
+                    baseModifier.fillMaxSize().clickable(
+                        interactionSource = source,
+                        indication = SwiftUIPressIndication(highlight = false),
+                    ) {
+                        if (handle != 0L) update(nativeTap(handle, control.id))
+                    }
+                } else if (control.enabled) {
                     baseModifier.fillMaxSize().clickable {
                         if (handle != 0L) update(nativeTap(handle, control.id))
                     }
@@ -1032,35 +1450,132 @@ class SwiftUIComposeHost(
 
             "dragArea" -> {
                 val densityScale = metrics.density.density.toDouble()
-                val originX = control.minValue
-                val originY = control.maxValue
+                // The view can move under the pointer. Keep the same gesture coroutine
+                // while translating samples with the latest frame.
+                val originX by rememberUpdatedState(control.minValue)
+                val originY by rememberUpdatedState(control.maxValue)
+                val supportsMagnify = control.magnifiable
                 val dragModifier = if (control.enabled) {
-                    Modifier.pointerInput(control.id, originX, originY) {
+                    Modifier.pointerInput(control.id, densityScale, supportsMagnify) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var lastX = originX + down.position.x / densityScale
                             var lastY = originY + down.position.y / densityScale
+                            var dragStarted = true
+                            var pinchActive = false
+                            var initialSpan = 1f
+                            var lastScale = 1.0
+                            var lastPinchTimeMs = System.currentTimeMillis()
+                            var lastCenterX = lastX
+                            var lastCenterY = lastY
+
                             if (handle != 0L) {
-                                update(nativeDrag(handle, 0L, 2, lastX, lastY))
+                                update(nativeDrag(handle, control.id, 2, lastX, lastY))
                             }
+
                             do {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                if (change != null) {
-                                    lastX = originX + change.position.x / densityScale
-                                    lastY = originY + change.position.y / densityScale
-                                    if (change.pressed) {
-                                        if ((change.position - down.position).getDistance() > 2f) {
-                                            change.consume()
-                                        }
+                                val pressed = event.changes.filter { it.pressed }
+                                if (supportsMagnify && pressed.size >= 2) {
+                                    val p0 = pressed[0].position
+                                    val p1 = pressed[1].position
+                                    val span = (p1 - p0).getDistance().coerceAtLeast(1f)
+                                    val mid = (p0 + p1) * 0.5f
+                                    lastCenterX = originX + mid.x / densityScale
+                                    lastCenterY = originY + mid.y / densityScale
+                                    val nowMs = System.currentTimeMillis()
+                                    if (!pinchActive) {
+                                        // The Swift renderer cancels the initial drag when the pinch begins.
+                                        dragStarted = false
+                                        pinchActive = true
+                                        initialSpan = span
+                                        lastScale = 1.0
+                                        lastPinchTimeMs = nowMs
                                         if (handle != 0L) {
-                                            update(nativeDrag(handle, 0L, 1, lastX, lastY))
+                                            update(
+                                                nativeMagnify(
+                                                    handle,
+                                                    control.id,
+                                                    0,
+                                                    1.0,
+                                                    0.0,
+                                                    lastCenterX,
+                                                    lastCenterY,
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        val scale = (span / initialSpan).toDouble().coerceAtLeast(0.01)
+                                        val dtSec = ((nowMs - lastPinchTimeMs).coerceAtLeast(1L)) / 1000.0
+                                        val velocity = (scale - lastScale) / dtSec
+                                        lastScale = scale
+                                        lastPinchTimeMs = nowMs
+                                        pressed.forEach { it.consume() }
+                                        if (handle != 0L) {
+                                            update(
+                                                nativeMagnify(
+                                                    handle,
+                                                    control.id,
+                                                    1,
+                                                    scale,
+                                                    velocity,
+                                                    lastCenterX,
+                                                    lastCenterY,
+                                                )
+                                            )
+                                        }
+                                    }
+                                } else if (pinchActive) {
+                                    pinchActive = false
+                                    if (handle != 0L) {
+                                        update(
+                                            nativeMagnify(
+                                                handle,
+                                                control.id,
+                                                2,
+                                                lastScale,
+                                                0.0,
+                                                lastCenterX,
+                                                lastCenterY,
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change != null) {
+                                        lastX = originX + change.position.x / densityScale
+                                        lastY = originY + change.position.y / densityScale
+                                        if (change.pressed && dragStarted) {
+                                            if ((change.position - down.position).getDistance() > 2f) {
+                                                change.consume()
+                                            }
+                                            if (handle != 0L) {
+                                                update(nativeDrag(handle, control.id, 1, lastX, lastY))
+                                            }
                                         }
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
-                            if (handle != 0L) {
-                                update(nativeDrag(handle, 0L, 3, lastX, lastY))
+
+                            if (pinchActive) {
+                                if (handle != 0L) {
+                                    update(
+                                        nativeMagnify(
+                                            handle,
+                                            control.id,
+                                            2,
+                                            lastScale,
+                                            0.0,
+                                            lastCenterX,
+                                            lastCenterY,
+                                        )
+                                    )
+                                }
+                            } else if (dragStarted) {
+                                if (handle != 0L) {
+                                    update(nativeDrag(handle, control.id, 3, lastX, lastY))
+                                }
                             }
                         }
                     }
@@ -1071,8 +1586,7 @@ class SwiftUIComposeHost(
             }
 
             "switch" -> {
-                RenderDualStyleSwitch(
-                    uiStyle = currentUIStyle,
+                RenderSwitch(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -1084,8 +1598,7 @@ class SwiftUIComposeHost(
             }
 
             "slider" -> {
-                RenderDualStyleSlider(
-                    uiStyle = currentUIStyle,
+                RenderSlider(
                     dark = control.dark ?: LocalCrossSwiftDark.current,
                     value = control.doubleValue,
                     minValue = control.minValue,
@@ -1101,8 +1614,19 @@ class SwiftUIComposeHost(
             }
 
             "segmented" -> {
-                RenderDualStyleSegmentedControl(
-                    uiStyle = currentUIStyle,
+                RenderSegmentedControl(
+                    items = control.items,
+                    selectedIndex = control.intValue,
+                    enabled = control.enabled,
+                    modifier = baseModifier,
+                    onSelect = { idx ->
+                        if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
+                    },
+                )
+            }
+
+            "wheelPicker" -> {
+                RenderWheelPicker(
                     items = control.items,
                     selectedIndex = control.intValue,
                     enabled = control.enabled,
@@ -1114,8 +1638,7 @@ class SwiftUIComposeHost(
             }
 
             "stepper" -> {
-                RenderDualStyleStepper(
-                    uiStyle = currentUIStyle,
+                RenderStepper(
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onStep = { delta ->
@@ -1124,9 +1647,108 @@ class SwiftUIComposeHost(
                 )
             }
 
+            "searchField" -> {
+                RenderSearchBar(
+                    dark = control.dark ?: LocalCrossSwiftDark.current,
+                    text = control.text,
+                    placeholder = control.placeholder ?: control.title,
+                    placement = control.styleName ?: "automatic",
+                    isActive = control.boolValue,
+                    keyboardType = control.keyboardType,
+                    autocapitalization = control.autocapitalization,
+                    enabled = control.enabled,
+                    modifier = baseModifier,
+                    onValueChange = { newText ->
+                        if (handle != 0L) update(nativeTextInput(handle, control.id, newText))
+                    },
+                    onActiveChange = { active ->
+                        if (handle != 0L) update(nativeBoolInput(handle, control.id, active))
+                    },
+                    onSubmit = {
+                        if (handle != 0L) update(nativeSubmit(handle, control.id))
+                    },
+                )
+            }
+
+            "datePicker", "timePicker" -> {
+                val components = control.subtitle ?: if (control.kind == "timePicker") "hourAndMinute" else "dateAndTime"
+                val hasBounds = control.maxValue > control.minValue && control.maxValue > 1000.0
+                RenderDatePicker(
+                    title = control.title ?: "",
+                    epochSeconds = control.doubleValue,
+                    minEpochSeconds = if (hasBounds && control.minValue > 0.0) control.minValue else null,
+                    maxEpochSeconds = if (hasBounds) control.maxValue else null,
+                    components = components,
+                    styleName = control.styleName ?: "compact",
+                    enabled = control.enabled,
+                    tint = control.tint,
+                    modifier = baseModifier,
+                    onDateChange = { newEpoch ->
+                        if (handle != 0L) update(nativeDoubleInput(handle, control.id, newEpoch, true))
+                    },
+                )
+            }
+
+            "confirmationDialog" -> {
+                RenderConfirmationDialog(
+                    width = control.width.coerceAtLeast(1.0).dp,
+                    height = control.height.coerceAtLeast(1.0).dp,
+                    title = control.title ?: "",
+                    message = control.subtitle ?: "",
+                    actions = control.alertActions,
+                    onAction = { idx ->
+                        if (handle != 0L) {
+                            val act = control.alertActions.getOrNull(idx)
+                            if (act != null && act.actionId != 0L) {
+                                update(nativeTap(handle, act.actionId))
+                            } else {
+                                update(nativeIntInput(handle, control.id, idx))
+                            }
+                        }
+                    },
+                    onDismiss = {
+                        if (handle != 0L) update(nativeDismissPresentation(handle))
+                    },
+                )
+            }
+
+            "popover" -> {
+                val popW = control.contentWidth.coerceAtLeast(control.width).coerceAtLeast(120.0).dp
+                val popH = control.contentHeight.coerceAtLeast(control.height).coerceAtLeast(48.0).dp
+                RenderPopover(
+                    contentWidth = popW,
+                    contentHeight = popH,
+                    onDismiss = {
+                        if (handle != 0L) update(nativeDismissPresentation(handle))
+                    },
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.width(popW).height(popH),
+                    )
+                }
+            }
+
+            "disclosureHeader" -> {
+                RenderDisclosureHeader(
+                    expanded = control.boolValue,
+                    enabled = control.enabled,
+                    modifier = baseModifier,
+                    onToggle = {
+                        if (handle != 0L) update(nativeTap(handle, control.id))
+                    },
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
             "progressLinear" -> {
-                RenderDualStyleLinearProgress(
-                    uiStyle = currentUIStyle,
+                RenderLinearProgress(
                     progress = control.doubleValue,
                     tint = control.tint,
                     modifier = baseModifier,
@@ -1134,34 +1756,147 @@ class SwiftUIComposeHost(
             }
 
             "progressCircular" -> {
-                RenderDualStyleCircularProgress(
-                    uiStyle = currentUIStyle,
+                RenderCircularProgress(
                     tint = control.tint,
                     modifier = baseModifier,
                 )
             }
 
             "navBar" -> {
-                RenderDualStyleNavigationBar(
-                    uiStyle = currentUIStyle,
-                    title = control.title ?: "",
-                    backTitle = control.subtitle ?: "Back",
-                    canGoBack = control.canGoBack,
+                val leadingSlotNode = control.children.firstOrNull { it.kind == "navBarLeading" }
+                val principalSlotNode = control.children.firstOrNull { it.kind == "navBarPrincipal" }
+                val trailingSlotNode = control.children.firstOrNull { it.kind == "navBarTrailing" }
+                val legacyHoisted = control.children.filter {
+                    it.kind != "navBarLeading" && it.kind != "navBarPrincipal" && it.kind != "navBarTrailing"
+                }
+
+                val leadingSlot: (@Composable () -> Unit)? = leadingSlotNode?.takeIf { it.children.isNotEmpty() }?.let { slot ->
+                    {
+                        Box(
+                            modifier = Modifier
+                                .width(slot.contentWidth.coerceAtLeast(slot.width).coerceAtLeast(24.0).dp)
+                                .height(slot.contentHeight.coerceAtLeast(slot.height).coerceAtLeast(28.0).dp),
+                        ) {
+                            RenderNodeList(
+                                nodes = slot.children,
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                val principalSlot: (@Composable () -> Unit)? = principalSlotNode?.takeIf { it.children.isNotEmpty() }?.let { slot ->
+                    {
+                        Box(
+                            modifier = Modifier
+                                .width(slot.contentWidth.coerceAtLeast(slot.width).coerceAtLeast(24.0).dp)
+                                .height(slot.contentHeight.coerceAtLeast(slot.height).coerceAtLeast(28.0).dp),
+                        ) {
+                            RenderNodeList(
+                                nodes = slot.children,
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                val actionsSlot: (@Composable () -> Unit)? = when {
+                    trailingSlotNode != null && trailingSlotNode.children.isNotEmpty() -> {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .width(trailingSlotNode.contentWidth.coerceAtLeast(trailingSlotNode.width).coerceAtLeast(24.0).dp)
+                                    .height(trailingSlotNode.contentHeight.coerceAtLeast(trailingSlotNode.height).coerceAtLeast(28.0).dp),
+                            ) {
+                                RenderNodeList(
+                                    nodes = trailingSlotNode.children,
+                                    metrics = metrics,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                    legacyHoisted.isNotEmpty() && control.contentWidth > 0.0 && control.contentHeight > 0.0 -> {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .width(control.contentWidth.dp)
+                                    .height(control.contentHeight.dp),
+                            ) {
+                                RenderNodeList(
+                                    nodes = legacyHoisted,
+                                    metrics = metrics,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                    else -> null
+                }
+
+                val hideInlineTitle = control.styleName == "collapsible" &&
+                    !isNavigationTitleCollapsed(LocalNavigationScroll.current, control.intValue, metrics.density.density)
+                val leadingWidth = leadingSlotNode?.width ?: 0.0
+                val trailingWidth = trailingSlotNode?.width ?: if (actionsSlot != null) control.contentWidth else 0.0
+                val titleInset = maxOf(leadingWidth, trailingWidth)
+                RenderNavigationBar(
+                    title = if (hideInlineTitle) "" else control.title.orEmpty(),
+                    titleInset = if (titleInset > 0.0) (titleInset + 8).dp else 0.dp,
+                    titleDisplayMode = control.styleName ?: "inline",
+                    topSystemBarInset = bleed.top.dp,
+                    startSystemBarInset = bleed.left.dp,
+                    endSystemBarInset = bleed.right.dp,
                     modifier = baseModifier,
-                    onBack = {
-                        if (handle != 0L) update(nativeBack(handle, control.id))
-                    },
-                    onToggleStyle = if (showStyleSwitcher) { { toggleUIStyle() } } else null,
+                    leadingContent = leadingSlot,
+                    principalContent = principalSlot,
+                    actionsContent = actionsSlot,
                 )
             }
 
+            "bottomBar" -> {
+                Box(
+                    modifier = baseModifier
+                        .fillMaxSize()
+                        .padding(
+                            start = bleed.left.dp,
+                            end = bleed.right.dp,
+                            bottom = bleed.bottom.dp,
+                        ),
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            "keyboardToolbar" -> {
+                Box(
+                    modifier = baseModifier
+                        .fillMaxSize()
+                        .imePadding(),
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
             "tabBar" -> {
-                RenderDualStyleTabBar(
-                    uiStyle = currentUIStyle,
+                RenderTabBar(
                     items = control.items,
                     itemIcons = control.itemIcons,
+                    itemIconVectors = control.itemIconVectors,
                     selectedIndex = control.intValue,
-                    modifier = baseModifier.offset(y = -bottomSystemBarInsetDp),
+                    tint = control.tint,
+                    bottomSystemBarInset = bleed.bottom.dp,
+                    startSystemBarInset = bleed.left.dp,
+                    endSystemBarInset = bleed.right.dp,
+                    modifier = baseModifier,
                     onSelect = { idx ->
                         if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
                     },
@@ -1169,8 +1904,7 @@ class SwiftUIComposeHost(
             }
 
             "alert" -> {
-                RenderDualStyleAlert(
-                    uiStyle = currentUIStyle,
+                RenderAlert(
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1184,13 +1918,19 @@ class SwiftUIComposeHost(
             }
 
             "textField" -> {
-                RenderDualStyleTextField(
-                    uiStyle = currentUIStyle,
-                    dark = control.dark ?: isSystemInDarkTheme(),
+                RenderTextField(
+                    dark = resolvedDark,
                     text = control.text,
                     placeholder = control.placeholder,
                     secure = control.secure,
                     multiline = control.multiline,
+                    keyboardType = control.keyboardType,
+                    autocapitalization = control.autocapitalization,
+                    submitLabel = control.submitLabel,
+                    boundFocus = control.boundFocus,
+                    onFocusChange = { focused ->
+                        if (handle != 0L) update(nativeFocus(handle, control.id, focused))
+                    },
                     plain = control.plainTextField,
                     enabled = control.enabled,
                     textColor = control.color,
@@ -1206,14 +1946,13 @@ class SwiftUIComposeHost(
             }
 
             "semanticButton", "button" -> {
-                RenderDualStyleButton(
-                    uiStyle = currentUIStyle,
+                RenderButton(
                     title = control.title ?: control.text,
-                    styleName = control.styleName ?: "borderedProminent",
+                    styleName = control.styleName ?: "plain",
                     role = control.subtitle ?: "",
                     tint = control.tint,
                     textColorOverride = control.color,
-                    textStyle = style,
+                    height = control.height.toFloat(),
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onClick = {
@@ -1331,43 +2070,6 @@ class SwiftUIComposeHost(
         }
     }
 
-    private fun buildComposePath(commands: DoubleArray, scale: Float, tx: Float, ty: Float): Path {
-        val path = Path()
-        var i = 0
-        while (i < commands.size) {
-            when (commands[i].toInt()) {
-                0 -> {
-                    if (i + 2 < commands.size) {
-                        path.moveTo(commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty)
-                    }
-                    i += 3
-                }
-                1 -> {
-                    if (i + 2 < commands.size) {
-                        path.lineTo(commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty)
-                    }
-                    i += 3
-                }
-                2 -> {
-                    if (i + 6 < commands.size) {
-                        path.cubicTo(
-                            commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty,
-                            commands[i + 3].toFloat() * scale + tx, commands[i + 4].toFloat() * scale + ty,
-                            commands[i + 5].toFloat() * scale + tx, commands[i + 6].toFloat() * scale + ty,
-                        )
-                    }
-                    i += 7
-                }
-                3 -> {
-                    path.close()
-                    i += 1
-                }
-                else -> i += 1
-            }
-        }
-        return path
-    }
-
     private fun parseStringList(arr: JSONArray): List<String> =
         List(arr.length()) { arr.getString(it) }
 
@@ -1401,12 +2103,6 @@ class SwiftUIComposeHost(
         val trimmed = snapshot.trimStart()
         if (trimmed.startsWith("{")) {
             val env = JSONObject(trimmed)
-            if (env.has("uiStyle") && !env.isNull("uiStyle")) {
-                when (env.getString("uiStyle").lowercase()) {
-                    "ios" -> uiStyle = AndroidUIStyle.IOS
-                    "android", "material", "material3", "native" -> uiStyle = AndroidUIStyle.ANDROID_NATIVE
-                }
-            }
             val hasAnimations = env.optBoolean("hasActiveAnimations", false)
             val incomingGeneration = if (env.has("sessionGeneration") && !env.isNull("sessionGeneration")) {
                 env.optLong("sessionGeneration", -1L)
@@ -1529,9 +2225,57 @@ class SwiftUIComposeHost(
     }
 
     private fun refreshRootBackground() {
-        rootBackground = controls.firstOrNull {
-            it.kind == "shape" && it.x <= 1.0 && it.y <= 1.0 && it.background != null
+        val fullBleedBg = controls.firstOrNull {
+            it.kind == "shape" &&
+                it.x <= 1.0 &&
+                it.y <= 1.0 &&
+                it.width >= (viewportWidthDp - 4.0).coerceAtLeast(200.0) &&
+                it.height >= (viewportHeightDp - 4.0).coerceAtLeast(200.0) &&
+                it.background != null &&
+                it.background.alpha > 0.5f
         }?.background
+        val safeAreaBg = if (fullBleedBg == null) {
+            val safeW = (viewportWidthDp - safeLeftInsetDp.value - safeRightInsetDp.value - 4.0).coerceAtLeast(200.0)
+            val safeH = (viewportHeightDp - safeTopInsetDp.value - safeBottomInsetDp.value - 4.0).coerceAtLeast(200.0)
+            controls.firstOrNull {
+                it.kind == "shape" &&
+                    it.width >= safeW &&
+                    it.height >= safeH &&
+                    it.background != null &&
+                    it.background.alpha > 0.5f
+            }?.background
+        } else {
+            null
+        }
+        rootBackground = fullBleedBg ?: safeAreaBg ?: controls.firstOrNull {
+            it.kind == "shape" && it.x <= 1.0 && it.y <= 1.0 && it.background != null && it.background.alpha > 0.5f
+        }?.background
+
+        val tabBar = controls.firstOrNull { it.kind == "tabBar" }
+        var foundAccent: Color? = tabBar?.tint
+        var foundDark: Boolean? = tabBar?.dark
+        var fallbackDark: Boolean? = null
+        if (foundAccent == null || foundDark == null) {
+            fun scan(list: List<Control>) {
+                for (node in list) {
+                    if (fallbackDark == null && node.dark != null) {
+                        fallbackDark = node.dark
+                    }
+                    if (foundDark == null && (node.kind == "navStack" || node.kind == "navBar" || node.kind == "tabBar") && node.dark != null) {
+                        foundDark = node.dark
+                    }
+                    if (foundAccent == null && node.tint != null && node.subtitle != "destructive") {
+                        foundAccent = node.tint
+                    }
+                    if (foundAccent != null && foundDark != null) return
+                    if (node.children.isNotEmpty()) scan(node.children)
+                    if (foundAccent != null && foundDark != null) return
+                }
+            }
+            scan(controls)
+        }
+        themeAccent = foundAccent
+        themeDark = foundDark ?: fallbackDark
     }
 
     // Swift calls this during nativeResize/nativeTap. Coordinates return in logical points.
@@ -1614,14 +2358,6 @@ class SwiftUIComposeHost(
         }
     }
 
-    private data class VectorLayerData(
-        val commands: DoubleArray,
-        val fill: Color?,
-        val stroke: Color?,
-        val strokeWidth: Double,
-        val dash: DoubleArray?,
-    )
-
     private data class Control(
         val key: String,
         val id: Long,
@@ -1631,6 +2367,10 @@ class SwiftUIComposeHost(
         val placeholder: String?,
         val secure: Boolean,
         val multiline: Boolean,
+        val keyboardType: String?,
+        val autocapitalization: String?,
+        val submitLabel: String?,
+        val boundFocus: Boolean?,
         val plainTextField: Boolean,
         val dark: Boolean?,
         val imagePath: String?,
@@ -1662,6 +2402,7 @@ class SwiftUIComposeHost(
         val cornerRadius: Double,
         val accessibilityLabel: String,
         val accessibilityHidden: Boolean,
+        val magnifiable: Boolean,
         val scrollVertical: Boolean,
         val scrollHorizontal: Boolean,
         val scrollOffsetX: Double,
@@ -1684,11 +2425,11 @@ class SwiftUIComposeHost(
         val intValue: Int,
         val items: List<String>,
         val itemIcons: List<String>,
+        val itemIconVectors: List<VectorIconData?>,
         val title: String?,
         val subtitle: String?,
         val styleName: String?,
         val tint: Color?,
-        val canGoBack: Boolean,
         val isIndeterminate: Boolean,
         val alertActions: List<AlertActionItem>,
     ) {
@@ -1701,6 +2442,10 @@ class SwiftUIComposeHost(
             placeholder = if (node.has("placeholder") && !node.isNull("placeholder")) node.getString("placeholder") else null,
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
+            keyboardType = if (node.has("keyboardType") && !node.isNull("keyboardType")) node.getString("keyboardType") else null,
+            submitLabel = if (node.isNull("submitLabel")) null else node.getString("submitLabel"),
+            boundFocus = if (node.isNull("boundFocus")) null else node.getBoolean("boundFocus"),
+            autocapitalization = if (node.has("autocapitalization") && !node.isNull("autocapitalization")) node.getString("autocapitalization") else null,
             plainTextField = node.optBoolean("plainTextField", false),
             dark = if (node.has("dark") && !node.isNull("dark")) node.getBoolean("dark") else null,
             imagePath = if (node.has("imagePath") && !node.isNull("imagePath")) node.getString("imagePath") else null,
@@ -1756,6 +2501,7 @@ class SwiftUIComposeHost(
             cornerRadius = node.optDouble("cornerRadius", 0.0),
             accessibilityLabel = node.optString("accessibilityLabel", ""),
             accessibilityHidden = node.optBoolean("accessibilityHidden", false),
+            magnifiable = node.optBoolean("magnifiable", false),
             scrollVertical = node.optBoolean("scrollVertical", false),
             scrollHorizontal = node.optBoolean("scrollHorizontal", false),
             scrollOffsetX = node.optDouble("scrollOffsetX", 0.0),
@@ -1788,11 +2534,37 @@ class SwiftUIComposeHost(
             itemIcons = node.optJSONArray("itemIcons")?.let { arr ->
                 List(arr.length()) { arr.getString(it) }
             } ?: emptyList(),
+            itemIconVectors = node.optJSONArray("itemIconVectors")?.let { arr ->
+                List(arr.length()) { idx ->
+                    if (arr.isNull(idx)) {
+                        null
+                    } else {
+                        val iconObj = arr.getJSONObject(idx)
+                        val boundsArr = iconObj.optJSONArray("bounds")
+                        val layersArr = iconObj.optJSONArray("layers")
+                        if (boundsArr != null && boundsArr.length() == 4 && layersArr != null && layersArr.length() > 0) {
+                            VectorIconData(
+                                bounds = DoubleArray(4) { boundsArr.getDouble(it) },
+                                layers = List(layersArr.length()) { lIdx ->
+                                    val obj = layersArr.getJSONObject(lIdx)
+                                    val cmdsArr = obj.getJSONArray("commands")
+                                    VectorLayerData(
+                                        commands = DoubleArray(cmdsArr.length()) { cmdsArr.getDouble(it) },
+                                        fill = if (obj.has("fill") && !obj.isNull("fill")) Color(obj.getLong("fill").toInt()) else null,
+                                        stroke = if (obj.has("stroke") && !obj.isNull("stroke")) Color(obj.getLong("stroke").toInt()) else null,
+                                        strokeWidth = obj.optDouble("strokeWidth", 0.0),
+                                        dash = obj.optJSONArray("dash")?.let { dArr -> DoubleArray(dArr.length()) { dArr.getDouble(it) } },
+                                    )
+                                },
+                            )
+                        } else null
+                    }
+                }
+            } ?: emptyList(),
             title = if (node.has("title") && !node.isNull("title")) node.getString("title") else null,
             subtitle = if (node.has("subtitle") && !node.isNull("subtitle")) node.getString("subtitle") else null,
             styleName = if (node.has("styleName") && !node.isNull("styleName")) node.getString("styleName") else null,
             tint = if (node.has("tint") && !node.isNull("tint")) Color(node.getLong("tint").toInt()) else null,
-            canGoBack = node.optBoolean("canGoBack", false),
             isIndeterminate = node.optBoolean("isIndeterminate", false),
             alertActions = node.optJSONArray("alertActions")?.let { arr ->
                 List(arr.length()) { idx ->
@@ -1801,6 +2573,7 @@ class SwiftUIComposeHost(
                         title = obj.getString("title"),
                         role = obj.optString("role", "default"),
                         enabled = obj.optBoolean("enabled", true),
+                        actionId = obj.optLong("actionId", 0L),
                     )
                 }
             } ?: emptyList(),
@@ -1810,6 +2583,7 @@ class SwiftUIComposeHost(
     private external fun nativeResize(
         handle: Long, width: Double, height: Double, invalidateMeasurements: Boolean,
     ): String?
+    private external fun nativePress(handle: Long, id: Long, pressed: Boolean): String?
     private external fun nativeTap(handle: Long, id: Long): String?
     private external fun nativeTextInput(handle: Long, id: Long, text: String): String?
     private external fun nativeBoolInput(handle: Long, id: Long, value: Boolean): String?
@@ -1818,6 +2592,9 @@ class SwiftUIComposeHost(
     private external fun nativeStepInput(handle: Long, id: Long, delta: Int): String?
     private external fun nativeBack(handle: Long, id: Long): String?
     private external fun nativeDrag(handle: Long, id: Long, phase: Int, x: Double, y: Double): String?
+    private external fun nativeMagnify(
+        handle: Long, id: Long, phase: Int, magnification: Double, velocity: Double, centerX: Double, centerY: Double,
+    ): String?
     private external fun nativeDismissPresentation(handle: Long): String?
     private external fun nativeFlushRender(handle: Long): String?
     private external fun nativeRequestFullSync(handle: Long): String?
@@ -1834,6 +2611,7 @@ class SwiftUIComposeHost(
     )
     private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
+    private external fun nativeFocus(handle: Long, id: Long, focused: Boolean): String?
     private external fun nativeSubmit(handle: Long, id: Long): String?
     private external fun nativeImageBytes(handle: Long, path: String): ByteArray?
     private external fun nativeDestroy(handle: Long)
@@ -1893,4 +2671,58 @@ internal class ControlChildOrders {
         parent.clear()
         otherParents.clear()
     }
+}
+
+internal data class VectorLayerData(
+    val commands: DoubleArray,
+    val fill: Color?,
+    val stroke: Color?,
+    val strokeWidth: Double,
+    val dash: DoubleArray?,
+)
+
+internal data class VectorIconData(
+    val bounds: DoubleArray,
+    val layers: List<VectorLayerData>,
+)
+
+internal fun appendComposePath(path: Path, commands: DoubleArray, scale: Float, tx: Float, ty: Float) {
+    var i = 0
+    while (i < commands.size) {
+        when (commands[i].toInt()) {
+            0 -> {
+                if (i + 2 < commands.size) {
+                    path.moveTo(commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty)
+                }
+                i += 3
+            }
+            1 -> {
+                if (i + 2 < commands.size) {
+                    path.lineTo(commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty)
+                }
+                i += 3
+            }
+            2 -> {
+                if (i + 6 < commands.size) {
+                    path.cubicTo(
+                        commands[i + 1].toFloat() * scale + tx, commands[i + 2].toFloat() * scale + ty,
+                        commands[i + 3].toFloat() * scale + tx, commands[i + 4].toFloat() * scale + ty,
+                        commands[i + 5].toFloat() * scale + tx, commands[i + 6].toFloat() * scale + ty,
+                    )
+                }
+                i += 7
+            }
+            3 -> {
+                path.close()
+                i += 1
+            }
+            else -> i += 1
+        }
+    }
+}
+
+internal fun buildComposePath(commands: DoubleArray, scale: Float, tx: Float, ty: Float): Path {
+    val path = Path()
+    appendComposePath(path, commands, scale, tx, ty)
+    return path
 }

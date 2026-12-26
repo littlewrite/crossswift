@@ -95,6 +95,19 @@ public enum ElementKind: Hashable, CustomStringConvertible {
 
   public var description: String { identityName }
 }
+extension VectorLayer: Equatable {
+  public static func == (lhs: VectorLayer, rhs: VectorLayer) -> Bool {
+    lhs.path == rhs.path && lhs.fill == rhs.fill && lhs.stroke == rhs.stroke
+      && lhs.strokeWidth == rhs.strokeWidth
+  }
+}
+
+extension VectorImage: Equatable {
+  public static func == (lhs: VectorImage, rhs: VectorImage) -> Bool {
+    lhs.bounds == rhs.bounds && lhs.layers == rhs.layers && lhs.strokeWidth == rhs.strokeWidth
+  }
+}
+
 public struct SemanticControl: Equatable {
   public struct AlertActionItem: Equatable {
     public var title: String
@@ -120,6 +133,7 @@ public struct SemanticControl: Equatable {
   public var intValue: Int = 0
   public var items: [String] = []
   public var itemIcons: [String] = []
+  public var itemIconVectors: [VectorImage?] = []
   public var title: String = ""
   public var subtitle: String = ""
   public var styleName: String = ""
@@ -139,6 +153,7 @@ public struct SemanticControl: Equatable {
     intValue: Int = 0,
     items: [String] = [],
     itemIcons: [String] = [],
+    itemIconVectors: [VectorImage?] = [],
     title: String = "",
     subtitle: String = "",
     styleName: String = "",
@@ -157,6 +172,7 @@ public struct SemanticControl: Equatable {
     self.intValue = intValue
     self.items = items
     self.itemIcons = itemIcons
+    self.itemIconVectors = itemIconVectors
     self.title = title
     self.subtitle = subtitle
     self.styleName = styleName
@@ -227,6 +243,9 @@ public struct NodeProps: Equatable {
   package var isLazyContainer = false
   public var placeholder = ""
   public var secure = false, multiline = false
+  public var submitLabel: String? = nil
+  public var keyboardType: String? = nil
+  public var autocapitalization: String? = nil
   package var plainTextField = false
   public var imagePath = ""
   public var imageData: Data? = nil
@@ -305,6 +324,7 @@ public struct NodeProps: Equatable {
   public var ignoredSafeAreaEdges: Edge.Set = []
   public var statusBarHidden: Bool? = nil
   public var isLazyPlaceholder: Bool = false
+  package var isListSection: Bool = false
   /// True when a `.shape` element is a standard box primitive (`Rectangle`, `RoundedRectangle`,
   /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
   /// rasterizing or freezing a fixed-size `pathBuilder` geometry.
@@ -355,6 +375,14 @@ public struct NodeProps: Equatable {
     rhs.semanticControl = nil
     lhs.statusBarHidden = nil
     rhs.statusBarHidden = nil
+    lhs.isListSection = false
+    rhs.isListSection = false
+    lhs.submitLabel = nil
+    rhs.submitLabel = nil
+    lhs.keyboardType = nil
+    rhs.keyboardType = nil
+    lhs.autocapitalization = nil
+    rhs.autocapitalization = nil
     lhs.transition = nil
     rhs.transition = nil
     lhs.scrollTargetBox = nil
@@ -503,6 +531,11 @@ public struct Element {
     let onPressingChanged: ((Bool) -> Void)?
     let onEnded: () -> Void
   }
+  struct MagnifyConfig {
+    let minimumScaleDelta: Double
+    let onChanged: (MagnifyGesture.Value) -> Void
+    let onEnded: (MagnifyGesture.Value, Bool) -> Void
+  }
   var continuousHoverGlobal = false
   var lazyCacheKey: ViewPath? {
     get { extras.lazyCacheKey }
@@ -555,6 +588,9 @@ public struct Element {
     var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
     var highPriorityDragMinimumDistance: Double = 10
     var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+    var magnifyAction: MagnifyConfig? = nil
+    var highPriorityMagnifyAction: MagnifyConfig? = nil
+    var simultaneousMagnifyActions: [MagnifyConfig] = []
     var longPressAction: LongPressConfig? = nil
     var tapLocationAction: ((CGPoint) -> Void)? = nil
     var doubleTapLocationAction: ((CGPoint) -> Void)? = nil
@@ -575,6 +611,7 @@ public struct Element {
     var presentationStyle: PresentationStyle = .modal
     var presentationAlignment: UnitPoint? = nil
     var presentationID: ObjectIdentifier? = nil
+    var presentationConfig: PresentationConfig? = nil
     var popupPresentationIndex: Int? = nil
     var popupPresentationRole: PopupPresentationRole? = nil
     var popupPresentations: [PopupPresentationMetadata] = []
@@ -588,6 +625,7 @@ public struct Element {
     var semanticAlertActions: [() -> Void] = []
     var tabItemTitle: String? = nil
     var tabItemIcon: String? = nil
+    var tabItemIconVector: VectorImage? = nil
     var tabItemContent: AnyView? = nil
     var virtualListSource: NativeVirtualListSource? = nil
     var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? = nil
@@ -625,6 +663,9 @@ public struct Element {
       highPriorityDragAction = other.highPriorityDragAction
       highPriorityDragMinimumDistance = other.highPriorityDragMinimumDistance
       simultaneousDragActions = other.simultaneousDragActions
+      magnifyAction = other.magnifyAction
+      highPriorityMagnifyAction = other.highPriorityMagnifyAction
+      simultaneousMagnifyActions = other.simultaneousMagnifyActions
       longPressAction = other.longPressAction
       tapLocationAction = other.tapLocationAction
       doubleTapLocationAction = other.doubleTapLocationAction
@@ -645,6 +686,7 @@ public struct Element {
       presentationStyle = other.presentationStyle
       presentationAlignment = other.presentationAlignment
       presentationID = other.presentationID
+      presentationConfig = other.presentationConfig
       popupPresentationIndex = other.popupPresentationIndex
       popupPresentationRole = other.popupPresentationRole
       popupPresentations = other.popupPresentations
@@ -658,6 +700,7 @@ public struct Element {
       semanticAlertActions = other.semanticAlertActions
       tabItemTitle = other.tabItemTitle
       tabItemIcon = other.tabItemIcon
+      tabItemIconVector = other.tabItemIconVector
       tabItemContent = other.tabItemContent
       virtualListSource = other.virtualListSource
       alphaMaskBuilder = other.alphaMaskBuilder
@@ -848,6 +891,31 @@ public struct Element {
       yield &box.simultaneousDragActions
     }
   }
+  /// Whether this element has any attached magnification gesture.
+  public var hasMagnifyGesture: Bool {
+    magnifyAction != nil || highPriorityMagnifyAction != nil || !simultaneousMagnifyActions.isEmpty
+  }
+  var magnifyAction: MagnifyConfig? {
+    get { extras.magnifyAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.magnifyAction
+    }
+  }
+  var highPriorityMagnifyAction: MagnifyConfig? {
+    get { extras.highPriorityMagnifyAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.highPriorityMagnifyAction
+    }
+  }
+  var simultaneousMagnifyActions: [MagnifyConfig] {
+    get { extras.simultaneousMagnifyActions }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.simultaneousMagnifyActions
+    }
+  }
   var longPressAction: LongPressConfig? {
     get { extras.longPressAction }
     _modify {
@@ -988,6 +1056,13 @@ public struct Element {
       yield &box.presentationID
     }
   }
+  package var presentationConfig: PresentationConfig? {
+    get { extras.presentationConfig }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.presentationConfig
+    }
+  }
   package var popupPresentationIndex: Int? {
     get { extras.popupPresentationIndex }
     _modify {
@@ -1079,6 +1154,13 @@ public struct Element {
       yield &box.tabItemIcon
     }
   }
+  package var tabItemIconVector: VectorImage? {
+    get { extras.tabItemIconVector }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.tabItemIconVector
+    }
+  }
   package var tabItemContent: AnyView? {
     get { extras.tabItemContent }
     _modify {
@@ -1105,6 +1187,7 @@ public struct Element {
     self.action = action
   }
 
+  package var boundFocus: Bool? { focusAction == nil ? nil : props.focusRequested }
   public var needsNativeFocus: Bool { props.focusable || focusAction != nil }
 
   /// Effective silhouette corner radius for `.shadow(...)`, walking through
@@ -1137,7 +1220,9 @@ public struct Element {
   public var acceptsPointerInput: Bool { handlesPointerInput }
 
   package var handlesPointerInput: Bool {
-    action != nil || doubleTapAction != nil || dragAction != nil || secondaryAction != nil
+    action != nil || doubleTapAction != nil || dragAction != nil
+      || highPriorityDragAction != nil || !simultaneousDragActions.isEmpty
+      || hasMagnifyGesture || secondaryAction != nil || longPressAction != nil
   }
 
   package var supportsTranslation: Bool {
@@ -1285,6 +1370,7 @@ extension Element {
     from source: Element,
     inheritExplicitID: Bool
   ) {
+    if source.props.isListSection { props.isListSection = true }
     let sourceHasBackground = source.props.background != nil
     let sourceHasBorder = source.props.borderWidth > 0
     let sourceHasClip =

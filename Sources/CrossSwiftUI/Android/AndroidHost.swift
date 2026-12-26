@@ -21,10 +21,16 @@ private struct EncodedVectorLayer: Equatable, Encodable {
   var dash: [Double]? = nil
 }
 
+private struct EncodedVectorIcon: Equatable, Encodable {
+  let bounds: [Double]
+  let layers: [EncodedVectorLayer]
+}
+
 private struct EncodedAlertAction: Equatable, Encodable {
   let title: String
   let role: String
   let enabled: Bool
+  var actionId: Int? = nil
 }
 
 private struct SnapshotDeltaEnvelope: Encodable {
@@ -45,6 +51,10 @@ private struct RenderNode: Equatable, Encodable {
   let placeholder: String?
   let secure: Bool
   let multiline: Bool
+  let keyboardType: String?
+  let autocapitalization: String?
+  let submitLabel: String?
+  let boundFocus: Bool?
   let plainTextField: Bool
   /// The color scheme this node resolved, when it is a text field. Compose's
   /// renderers paint a field's placeholder and inset themselves and used to
@@ -81,6 +91,7 @@ private struct RenderNode: Equatable, Encodable {
   let accessibilityLabel: String
   let accessibilityHidden: Bool
   let draggable: Bool
+  let magnifiable: Bool
   // Scroll & clip container properties
   let scrollVertical: Bool
   let scrollHorizontal: Bool
@@ -96,7 +107,7 @@ private struct RenderNode: Equatable, Encodable {
   let gradientStartY: Double
   let gradientEndX: Double
   let gradientEndY: Double
-  // Semantic control properties (dual-style Android Native M3 / iOS-like)
+  // Semantic control properties (iOS 1:1 controls rendered in Compose)
   let boolValue: Bool
   let doubleValue: Double
   let minValue: Double
@@ -105,29 +116,30 @@ private struct RenderNode: Equatable, Encodable {
   let intValue: Int
   let items: [String]?
   let itemIcons: [String]?
+  let itemIconVectors: [EncodedVectorIcon?]?
   let title: String?
   let subtitle: String?
   let styleName: String?
   let tint: UInt32?
-  let canGoBack: Bool
   let isIndeterminate: Bool
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath, dark
+    case id, kind, button, text, placeholder, secure, multiline, keyboardType, autocapitalization, submitLabel, boundFocus
+    case plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
     case enabled, opacity, blurRadius, rotation, scaleX, scaleY
     case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
     case foreground, background, borderColor, borderWidth, cornerRadius
-    case accessibilityLabel, accessibilityHidden, draggable
+    case accessibilityLabel, accessibilityHidden, draggable, magnifiable
     case scrollVertical, scrollHorizontal, scrollOffsetX, scrollOffsetY
     case contentWidth, contentHeight
     case gradientKind, gradientColors, gradientStops
     case gradientStartX, gradientStartY, gradientEndX, gradientEndY
     case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
-    case items, itemIcons, title, subtitle, styleName, tint
-    case canGoBack, isIndeterminate, alertActions
+    case items, itemIcons, itemIconVectors, title, subtitle, styleName, tint
+    case isIndeterminate, alertActions
   }
 
   /// Compact encoding omits default/zero/false/empty values to shrink JNI JSON payloads.
@@ -140,6 +152,10 @@ private struct RenderNode: Equatable, Encodable {
     try c.encodeIfPresent(placeholder, forKey: .placeholder)
     if secure { try c.encode(true, forKey: .secure) }
     if multiline { try c.encode(true, forKey: .multiline) }
+    try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
+    try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
+    try c.encodeIfPresent(submitLabel, forKey: .submitLabel)
+    try c.encodeIfPresent(boundFocus, forKey: .boundFocus)
     if plainTextField { try c.encode(true, forKey: .plainTextField) }
     try c.encodeIfPresent(dark, forKey: .dark)
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
@@ -174,6 +190,7 @@ private struct RenderNode: Equatable, Encodable {
     if !accessibilityLabel.isEmpty { try c.encode(accessibilityLabel, forKey: .accessibilityLabel) }
     if accessibilityHidden { try c.encode(true, forKey: .accessibilityHidden) }
     if draggable { try c.encode(true, forKey: .draggable) }
+    if magnifiable { try c.encode(true, forKey: .magnifiable) }
     if scrollVertical { try c.encode(true, forKey: .scrollVertical) }
     if scrollHorizontal { try c.encode(true, forKey: .scrollHorizontal) }
     if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
@@ -195,11 +212,11 @@ private struct RenderNode: Equatable, Encodable {
     if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
     try c.encodeIfPresent(items, forKey: .items)
     try c.encodeIfPresent(itemIcons, forKey: .itemIcons)
+    try c.encodeIfPresent(itemIconVectors, forKey: .itemIconVectors)
     try c.encodeIfPresent(title, forKey: .title)
     try c.encodeIfPresent(subtitle, forKey: .subtitle)
     try c.encodeIfPresent(styleName, forKey: .styleName)
     try c.encodeIfPresent(tint, forKey: .tint)
-    if canGoBack { try c.encode(true, forKey: .canGoBack) }
     if isIndeterminate { try c.encode(true, forKey: .isIndeterminate) }
     try c.encodeIfPresent(alertActions, forKey: .alertActions)
   }
@@ -210,14 +227,23 @@ private struct RenderNode: Equatable, Encodable {
     originY: Double,
     inheritedEnabled: Bool = true,
     kindOverride: String? = nil,
+    idOverride: Int? = nil,
+    textOverride: String? = nil,
+    placeholderOverride: String? = nil,
+    boolValueOverride: Bool? = nil,
+    titleOverride: String? = nil,
+    subtitleOverride: String? = nil,
+    darkOverride: Bool? = nil,
+    alertActionsOverride: [EncodedAlertAction]? = nil,
     contentWidth: Double = 0,
     contentHeight: Double = 0,
-    stripEffects: Bool = false
+    stripEffects: Bool = false,
+    heightDelta: Double = 0
   ) {
     let props = element.props
     let font = props.font ?? .body
     let sem = props.semanticControl
-    id = element.id.rawValue
+    id = idOverride ?? element.id.rawValue
 
     var resolvedKind: String
     var resolvedImagePath: String? = nil
@@ -338,13 +364,23 @@ private struct RenderNode: Equatable, Encodable {
     }
 
     kind = resolvedKind
-    button = resolvedKind == "button"
-    text = props.renderedText ?? props.text
-    placeholder = element.kind == .textField ? props.placeholder : nil
+    button = resolvedKind == "button" || (resolvedKind == "hitArea" && element.kind == .styledButton)
+    text = textOverride ?? (props.renderedText ?? props.text)
+    if let placeholderOverride {
+      placeholder = placeholderOverride
+    } else if element.kind == .textField || resolvedKind == "searchField" {
+      placeholder = props.placeholder.isEmpty ? nil : props.placeholder
+    } else {
+      placeholder = nil
+    }
     secure = props.secure
     multiline = props.multiline
+    keyboardType = props.keyboardType
+    autocapitalization = props.autocapitalization
+    submitLabel = props.submitLabel
+    boundFocus = element.boundFocus
     plainTextField = props.plainTextField
-    dark = props.colorSchemeOverride.map { $0 == .dark }
+    dark = darkOverride ?? props.colorSchemeOverride.map { $0 == .dark }
     imagePath = resolvedImagePath
     vectorBounds = resolvedVectorBounds.map(finiteArray)
     vectorLayers = resolvedVectorLayers?.map { layer in
@@ -359,7 +395,8 @@ private struct RenderNode: Equatable, Encodable {
     x = finiteDouble(element.frame.minX - originX)
     y = finiteDouble(element.frame.minY - originY)
     width = finiteDouble(element.frame.width)
-    height = finiteDouble(element.frame.height)
+    let resolvedHeight = max(0, element.frame.height + heightDelta)
+    height = finiteDouble(resolvedHeight)
     (fontSize, fontFamily, fontWeight) = (finiteDouble(font.size, fallback: 14), font.family, Int(font.weight.value))
     switch props.textAlignment {
     case .leading: alignment = "leading"
@@ -376,7 +413,7 @@ private struct RenderNode: Equatable, Encodable {
     scaleY = stripEffects ? 1 : finiteDouble(props.scaleY, fallback: 1)
     if let clipBuilder = element.clipPathBuilder {
       let cmds = finiteArray(
-        clipBuilder(CGRect(x: 0, y: 0, width: element.frame.width, height: element.frame.height)).commands
+        clipBuilder(CGRect(x: 0, y: 0, width: element.frame.width, height: resolvedHeight)).commands
       )
       clipCommands = cmds.isEmpty ? nil : cmds
     } else {
@@ -398,7 +435,7 @@ private struct RenderNode: Equatable, Encodable {
     borderColor = props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil
     borderWidth = finiteDouble(props.borderWidth)
     cornerRadius = SnapshotBridgeHelpers.clampedCornerRadius(
-      props.cornerRadius, width: element.frame.width, height: element.frame.height)
+      props.cornerRadius, width: element.frame.width, height: resolvedHeight)
     if !props.accessibilityLabel.isEmpty || props.accessibilityHidden || resolvedKind != "hitArea" {
       accessibilityLabel = props.accessibilityLabel
     } else {
@@ -406,6 +443,7 @@ private struct RenderNode: Equatable, Encodable {
     }
     accessibilityHidden = props.accessibilityHidden
     draggable = element.handlesPointerInput && kindOverride == "dragArea"
+    magnifiable = element.hasMagnifyGesture && kindOverride == "dragArea"
 
     scrollVertical = resolvedKind == "scroll" && props.scrollAxes.contains(.vertical)
     scrollHorizontal = resolvedKind == "scroll" && props.scrollAxes.contains(.horizontal)
@@ -422,7 +460,7 @@ private struct RenderNode: Equatable, Encodable {
     gradientEndX = finiteDouble(gEX)
     gradientEndY = finiteDouble(gEY, fallback: 1)
 
-    boolValue = sem?.boolValue ?? false
+    boolValue = boolValueOverride ?? (sem?.boolValue ?? false)
     doubleValue = finiteDouble(sem?.doubleValue ?? 0)
     if resolvedKind == "dragArea" {
       minValue = finiteDouble(element.frame.minX)
@@ -435,17 +473,153 @@ private struct RenderNode: Equatable, Encodable {
     intValue = sem?.intValue ?? 0
     items = sem.flatMap { $0.items.isEmpty ? nil : $0.items }
     itemIcons = sem.flatMap { $0.itemIcons.isEmpty ? nil : $0.itemIcons }
-    title = sem.flatMap { $0.title.isEmpty ? nil : $0.title }
-    subtitle = sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle }
+    if sem?.kind == "tabBar" {
+      itemIconVectors = Self.resolveTabBarIconVectors(element: element, sem: sem!)
+    } else {
+      itemIconVectors = nil
+    }
+    title = titleOverride ?? sem.flatMap { $0.title.isEmpty ? nil : $0.title }
+    subtitle = subtitleOverride ?? sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle }
     styleName = sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName }
     tint = SnapshotBridgeHelpers.resolvedTint(sem?.tint)
-    canGoBack = sem?.canGoBack ?? false
     isIndeterminate = sem?.isIndeterminate ?? false
-    alertActions = sem.flatMap { s in
+    alertActions = alertActionsOverride ?? sem.flatMap { s in
       s.alertActions.isEmpty
         ? nil
         : s.alertActions.map { EncodedAlertAction(title: $0.title, role: $0.role, enabled: $0.enabled) }
     }
+  }
+
+  private static func encodeVectorImageAsTemplate(_ vec: VectorImage) -> EncodedVectorIcon? {
+    let layers = vec.layers.map { layer in
+      EncodedVectorLayer(
+        commands: finiteArray(layer.path.commands),
+        fill: layer.fill != nil ? 0xFFFF_FFFF : nil,
+        stroke: layer.stroke != nil ? 0xFFFF_FFFF : nil,
+        strokeWidth: finiteDouble(layer.strokeWidth)
+      )
+    }
+    guard !layers.isEmpty else { return nil }
+    return EncodedVectorIcon(
+      bounds: finiteArray([vec.bounds.minX, vec.bounds.minY, vec.bounds.width, vec.bounds.height]),
+      layers: layers
+    )
+  }
+
+  private static func extractVectorIconFromSubtree(_ root: Element) -> EncodedVectorIcon? {
+    var layers: [EncodedVectorLayer] = []
+    var boundsWidth = 0.0
+    var boundsHeight = 0.0
+    var fallbackImageIcon: EncodedVectorIcon? = nil
+
+    func walk(_ el: Element) {
+      guard el.props.visible else { return }
+      switch el.kind {
+      case .shape:
+        if let builder = el.pathBuilder, !el.props.isBoxShape {
+          let vw = el.frame.width > 0 ? Double(el.frame.width) : (el.props.frameWidth ?? el.props.idealWidth ?? 24.0)
+          let vh = el.frame.height > 0 ? Double(el.frame.height) : (el.props.frameHeight ?? el.props.idealHeight ?? 24.0)
+          let cmds = finiteArray(builder(CGRect(x: 0, y: 0, width: vw, height: vh)).commands)
+          if !cmds.isEmpty {
+            let isStroked = el.props.borderWidth > 0 && (el.props.background == nil || el.props.background!.opacity <= 0.001)
+            layers.append(
+              EncodedVectorLayer(
+                commands: cmds,
+                fill: isStroked ? nil : 0xFFFF_FFFF,
+                stroke: el.props.borderWidth > 0 ? 0xFFFF_FFFF : nil,
+                strokeWidth: finiteDouble(el.props.borderWidth),
+                dash: el.props.dash.isEmpty ? nil : finiteArray(el.props.dash)
+              )
+            )
+            boundsWidth = max(boundsWidth, vw)
+            boundsHeight = max(boundsHeight, vh)
+          }
+          return
+        }
+      case .path:
+        let cmds = finiteArray(el.props.path.commands)
+        if !cmds.isEmpty {
+          let vw = el.frame.width > 0 ? Double(el.frame.width) : (el.props.frameWidth ?? el.props.idealWidth ?? 24.0)
+          let vh = el.frame.height > 0 ? Double(el.frame.height) : (el.props.frameHeight ?? el.props.idealHeight ?? 24.0)
+          let isStroked = el.props.borderWidth > 0 && (el.props.background == nil || el.props.background!.opacity <= 0.001)
+          layers.append(
+            EncodedVectorLayer(
+              commands: cmds,
+              fill: isStroked ? nil : 0xFFFF_FFFF,
+              stroke: el.props.borderWidth > 0 ? 0xFFFF_FFFF : nil,
+              strokeWidth: finiteDouble(el.props.borderWidth),
+              dash: el.props.dash.isEmpty ? nil : finiteArray(el.props.dash)
+            )
+          )
+          boundsWidth = max(boundsWidth, vw)
+          boundsHeight = max(boundsHeight, vh)
+        }
+        return
+      case .image:
+        let rawPath = el.props.imagePath
+        if fallbackImageIcon == nil, !rawPath.isEmpty, let vec = VectorImage.load(rawPath) {
+          fallbackImageIcon = encodeVectorImageAsTemplate(vec)
+        }
+        return
+      default:
+        break
+      }
+      for child in el.children {
+        walk(child)
+      }
+    }
+
+    walk(root)
+    if !layers.isEmpty {
+      return EncodedVectorIcon(
+        bounds: finiteArray([0, 0, max(boundsWidth, 1.0), max(boundsHeight, 1.0)]),
+        layers: layers
+      )
+    }
+    return fallbackImageIcon
+  }
+
+  private static func resolveTabBarIconVectors(element: Element, sem: SemanticControl) -> [EncodedVectorIcon?]? {
+    let tabCount = max(sem.items.count, max(sem.itemIcons.count, sem.itemIconVectors.count))
+    guard tabCount > 0 else { return nil }
+
+    var resolved = Array<EncodedVectorIcon?>(repeating: nil, count: tabCount)
+
+    // 1. Prefer custom pure-SwiftUI Shape/Path vector icons captured by CrossSwiftUIRuntime
+    for idx in 0..<min(tabCount, sem.itemIconVectors.count) {
+      if let vec = sem.itemIconVectors[idx] {
+        resolved[idx] = encodeVectorImageAsTemplate(vec)
+      }
+    }
+
+    // 2. Fall back to named SF Symbols / VectorImage paths from sem.itemIcons
+    for idx in 0..<min(tabCount, sem.itemIcons.count) where resolved[idx] == nil {
+      let iconName = sem.itemIcons[idx]
+      guard !iconName.isEmpty else { continue }
+      if let vec = VectorImage.load("sf://\(iconName)") ?? VectorImage.load(iconName) {
+        resolved[idx] = encodeVectorImageAsTemplate(vec)
+      }
+    }
+
+    // 3. Final fallback: inspect tabBar child button subtrees for custom Shape/Path vector icons
+    if resolved.contains(where: { $0 == nil }) {
+      var tabSlots: [Element] = []
+      func collectSlots(_ el: Element) {
+        if el.kind == .styledButton || el.kind == .button {
+          tabSlots.append(el)
+          return
+        }
+        for c in el.children { collectSlots(c) }
+      }
+      collectSlots(element)
+      if tabSlots.count == tabCount {
+        for idx in 0..<tabCount where resolved[idx] == nil {
+          resolved[idx] = extractVectorIconFromSubtree(tabSlots[idx])
+        }
+      }
+    }
+
+    return resolved.contains(where: { $0 != nil }) ? resolved : nil
   }
 
   private static func inferredAccessibilityLabel(from root: Element) -> String {
@@ -498,6 +672,10 @@ private final class AndroidBackend: RenderBackend {
     items.removeAll(keepingCapacity: true)
     resolvedStatusBarHidden = nil
     var seenCounts: [String: Int] = [:]
+    if root.hasActivePresentation, root.kind == .zStack, root.children.count >= 2 {
+      collectPresentedRoot(root, seenCounts: &seenCounts, orderOut: &rootOrder)
+      return
+    }
     collect(
       root,
       originX: 0,
@@ -506,6 +684,494 @@ private final class AndroidBackend: RenderBackend {
       seenCounts: &seenCounts,
       orderOut: &rootOrder
     )
+  }
+
+  /// Intercepts active presentations in the resolved root ZStack so SwiftUI
+  /// `.popover` and `.confirmationDialog` render as iOS 1:1 overlays (without
+  /// macOS beak-arrow chrome).
+  private func collectPresentedRoot(
+    _ root: Element,
+    seenCounts: inout [String: Int],
+    orderOut: inout [String]
+  ) {
+    let popups = root.popupPresentations
+    var popoverIndices: Set<Int> = []
+    for (idx, meta) in popups.enumerated() where meta.style == .popover {
+      popoverIndices.insert(idx)
+    }
+
+    let rootDark = root.props.colorSchemeOverride.map { $0 == .dark }
+    var idx = 0
+    while idx < root.children.count {
+      let child = root.children[idx]
+
+      // 1. Popover presentation overlays (backdrop / chrome / content)
+      if let popIdx = child.popupPresentationIndex, popoverIndices.contains(popIdx) {
+        if child.popupPresentationRole == .content {
+          let meta = popups[popIdx]
+          var popChildren: [String] = []
+          collect(
+            child,
+            originX: child.frame.minX,
+            originY: child.frame.minY,
+            inheritedEnabled: true,
+            inheritedDark: meta.colorScheme == .dark,
+            seenCounts: &seenCounts,
+            orderOut: &popChildren
+          )
+          emitNode(
+            RenderNode(
+              child,
+              originX: 0,
+              originY: 0,
+              inheritedEnabled: true,
+              kindOverride: "popover",
+              darkOverride: meta.colorScheme == .dark,
+              contentWidth: child.frame.width,
+              contentHeight: child.frame.height
+            ),
+            childKeys: popChildren,
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+        }
+        // Skip .backdrop and macOS .chrome beak-arrow layers; Compose handles scrim & card chrome.
+        idx += 1
+        continue
+      }
+
+      // 2. Backdrop + modal card pair for .confirmationDialog / .alert / .sheet
+      if idx + 1 < root.children.count,
+         child.kind == .shape,
+         child.props.keyboardShortcut == .cancelAction
+      {
+        let panel = root.children[idx + 1]
+        if let sem = panel.props.semanticControl,
+           sem.kind == "alert" || sem.kind == "confirmationDialog" || sem.kind == "sheet"
+        {
+          // Native ModalBottomSheet / AlertDialog owns its own scrim; skip synthetic dim backdrop.
+          collect(
+            panel,
+            originX: 0,
+            originY: 0,
+            inheritedEnabled: true,
+            inheritedDark: rootDark,
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+          idx += 2
+          continue
+        }
+        if let dialog = Self.detectModalConfirmationDialog(panel) {
+          emitNode(
+            RenderNode(
+              panel,
+              originX: 0,
+              originY: 0,
+              inheritedEnabled: true,
+              kindOverride: "confirmationDialog",
+              titleOverride: dialog.title,
+              subtitleOverride: dialog.message,
+              darkOverride: dialog.isDark ?? rootDark,
+              alertActionsOverride: dialog.actions
+            ),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+          idx += 2
+          continue
+        }
+      }
+
+      collect(
+        child,
+        originX: 0,
+        originY: 0,
+        inheritedEnabled: true,
+        inheritedDark: rootDark,
+        seenCounts: &seenCounts,
+        orderOut: &orderOut
+      )
+      idx += 1
+    }
+  }
+
+  private struct DetectedConfirmationDialog {
+    let title: String
+    let message: String
+    let isDark: Bool?
+    let actions: [EncodedAlertAction]
+  }
+
+  private static func detectModalConfirmationDialog(_ panel: Element) -> DetectedConfirmationDialog? {
+    guard panel.props.semanticControl == nil,
+          panel.popupPresentationIndex == nil,
+          panel.frame.width >= 260 && panel.frame.width <= 380
+    else { return nil }
+
+    var actionButtons: [Element] = []
+    var headerTexts: [(text: String, weight: Int)] = []
+
+    func walk(_ el: Element, insideButton: Bool) {
+      guard el.props.visible else { return }
+      if el.kind == .styledButton || el.kind == .button {
+        actionButtons.append(el)
+        return
+      }
+      if !insideButton, el.kind == .text {
+        let t = (el.props.renderedText ?? el.props.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty {
+          headerTexts.append((t, Int(el.props.font?.weight.value ?? 400)))
+        }
+      }
+      for child in el.children {
+        walk(child, insideButton: insideButton)
+      }
+    }
+
+    walk(panel, insideButton: false)
+    guard !actionButtons.isEmpty else { return nil }
+
+    // Ensure every button is an action button with a non-empty label.
+    func collectTexts(_ el: Element) -> [String] {
+      var out: [String] = []
+      if el.kind == .text || el.kind == .button {
+        let t = (el.props.renderedText ?? el.props.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !t.isEmpty { out.append(t) }
+      }
+      for c in el.children { out.append(contentsOf: collectTexts(c)) }
+      return out
+    }
+    var actions: [EncodedAlertAction] = []
+    for btn in actionButtons {
+      let label = btn.props.text.isEmpty ? collectTexts(btn).joined(separator: " ") : btn.props.text
+      guard !label.isEmpty else { continue }
+      let role: String
+      if btn.props.keyboardShortcut == .cancelAction {
+        role = "cancel"
+      } else if Self.hasDestructiveTextColor(btn) {
+        role = "destructive"
+      } else {
+        role = "default"
+      }
+      actions.append(
+        EncodedAlertAction(
+          title: label,
+          role: role,
+          enabled: btn.props.enabled && (btn.props.disabledOverride.map { !$0 } ?? true),
+          actionId: btn.id.rawValue
+        )
+      )
+    }
+    guard !actions.isEmpty else { return nil }
+
+    let title: String
+    let message: String
+    if let first = headerTexts.first, first.weight >= 600 {
+      title = first.text
+      message = headerTexts.dropFirst().map(\.text).joined(separator: "\n")
+    } else {
+      title = ""
+      message = headerTexts.map(\.text).joined(separator: "\n")
+    }
+
+    let isDark = panel.props.colorSchemeOverride.map { $0 == .dark }
+    return DetectedConfirmationDialog(title: title, message: message, isDark: isDark, actions: actions)
+  }
+
+  private static func hasDestructiveTextColor(_ el: Element) -> Bool {
+    if let fg = el.props.foreground {
+      let argb = encodeARGB(fg)
+      let r = Int((argb >> 16) & 0xFF)
+      let g = Int((argb >> 8) & 0xFF)
+      let b = Int(argb & 0xFF)
+      if r >= 180 && g <= 90 && b <= 90 {
+        return true
+      }
+    }
+    for c in el.children {
+      if hasDestructiveTextColor(c) { return true }
+    }
+    return false
+  }
+
+  private static func findFirstTextField(in el: Element) -> Element? {
+    if el.kind == .textField { return el }
+    for child in el.children {
+      if let found = findFirstTextField(in: child) { return found }
+    }
+    return nil
+  }
+
+  private static func detectSearchField(in layer: Element) -> Element? {
+    guard layer.kind == .layer,
+          !layer.props.layerBehind,
+          layer.children.count >= 2,
+          layer.frame.height >= 24 && layer.frame.height <= 64
+    else { return nil }
+
+    var hasSearchIcon = false
+    var foundField: Element? = nil
+    var hasDisqualifyingLeaf = false
+
+    func inspect(_ el: Element) {
+      guard el.props.visible else { return }
+      if el.props.semanticControl != nil {
+        hasDisqualifyingLeaf = true
+        return
+      }
+      switch el.kind {
+      case .textField:
+        if el.props.plainTextField && !el.props.multiline && !el.props.secure {
+          if foundField == nil { foundField = el } else { hasDisqualifyingLeaf = true }
+        } else {
+          hasDisqualifyingLeaf = true
+        }
+      case .image:
+        if el.props.imagePath == "sf://magnifyingglass" {
+          hasSearchIcon = true
+        } else if el.props.imagePath != "sf://xmark.circle.fill" {
+          hasDisqualifyingLeaf = true
+        }
+      case .text, .button:
+        hasDisqualifyingLeaf = true
+      default:
+        for child in el.children {
+          inspect(child)
+          if hasDisqualifyingLeaf { return }
+        }
+      }
+    }
+
+    inspect(layer.children[0])
+    guard hasSearchIcon, !hasDisqualifyingLeaf, let field = foundField else { return nil }
+    return field
+  }
+
+  private struct DetectedDisclosureHeader {
+    let expanded: Bool
+    let chevronElementID: NodeID
+  }
+
+  private static func detectDisclosureHeader(in button: Element) -> DetectedDisclosureHeader? {
+    guard button.kind == .styledButton else { return nil }
+    // Look for DisclosureGroup's HStack starting with sf://chevron.down or sf://chevron.right
+    var chevronEl: Element? = nil
+    var expanded = false
+    var foundNonChevronContent = false
+
+    func walk(_ el: Element) {
+      guard el.props.visible else { return }
+      switch el.kind {
+      case .image:
+        if chevronEl == nil {
+          if el.props.imagePath == "sf://chevron.down" {
+            chevronEl = el
+            expanded = true
+            return
+          } else if el.props.imagePath == "sf://chevron.right" {
+            chevronEl = el
+            expanded = false
+            return
+          }
+        }
+        foundNonChevronContent = true
+      case .text, .shape, .path, .button:
+        foundNonChevronContent = true
+      default:
+        for child in el.children {
+          walk(child)
+        }
+      }
+    }
+
+    // Ensure the chevron sits on the leading edge of a horizontal row
+    func findRow(_ el: Element) -> Element? {
+      if case .container(.horizontal) = el.kind { return el }
+      if el.children.count == 1 { return findRow(el.children[0]) }
+      return nil
+    }
+    guard let row = findRow(button), row.children.count >= 2 else { return nil }
+    walk(row)
+    guard let chevron = chevronEl,
+          foundNonChevronContent,
+          chevron.frame.minX <= button.frame.minX + 16.0,
+          chevron.frame.width <= 20.0
+    else { return nil }
+    return DetectedDisclosureHeader(expanded: expanded, chevronElementID: chevron.id)
+  }
+
+  private struct ToolbarHoistMatch {
+    let navBarPath: [Int]
+    let toolbarBarPath: [Int]
+    let toolbarContentElement: Element
+    let toolbarContentUseChildrenOnly: Bool
+    let dividerPath: [Int]?
+    let toolbarBarMaxY: Double
+    let shiftY: Double
+    let navStackMaxY: Double
+  }
+
+  private struct ToolbarHoistContext {
+    let navBarPath: [Int]
+    let toolbarBarPath: [Int]
+    let dividerPath: [Int]?
+    let toolbarBarMaxY: Double
+    let shiftY: Double
+    let navStackMaxY: Double
+    let actionKeys: [String]
+    let actionsWidth: Double
+    let actionsHeight: Double
+  }
+
+  private static func isToolbarStripColor(_ color: Color?) -> Bool {
+    guard let color else { return false }
+    let argb = encodeARGB(color)
+    let a = Int((argb >> 24) & 0xFF)
+    let r = Int((argb >> 16) & 0xFF)
+    let g = Int((argb >> 8) & 0xFF)
+    let b = Int(argb & 0xFF)
+    guard a >= 250 else { return false }
+    let isLight = abs(r - 245) <= 3 && abs(g - 245) <= 3 && abs(b - 247) <= 3
+    let isDark = abs(r - 33) <= 3 && abs(g - 33) <= 3 && abs(b - 37) <= 3
+    return isLight || isDark
+  }
+
+  private static func extractToolbarContentIfStrip(_ el: Element) -> (content: Element, childrenOnly: Bool)? {
+    if el.kind == .layer && el.props.layerBehind && el.children.count >= 2 {
+      var bgNode = el.children[1]
+      while (bgNode.kind == .fragment || bgNode.kind == .frame) && bgNode.children.count == 1 && bgNode.props.background == nil {
+        bgNode = bgNode.children[0]
+      }
+      if isToolbarStripColor(bgNode.props.background) {
+        return (el.children[0], false)
+      }
+    }
+    if isToolbarStripColor(el.props.background) {
+      return (el, true)
+    }
+    return nil
+  }
+
+  private static func findNavBarPath(in el: Element, path: [Int]) -> (path: [Int], element: Element)? {
+    guard el.props.visible else { return nil }
+    if let sem = el.props.semanticControl {
+      if sem.kind == "navBar" {
+        return (path, el)
+      }
+      if !path.isEmpty && (sem.kind == "navStack" || sem.kind == "sheet") {
+        return nil
+      }
+    }
+    if el.kind == .scroll { return nil }
+    for (idx, child) in el.children.enumerated() {
+      if let found = findNavBarPath(in: child, path: path + [idx]) {
+        return found
+      }
+    }
+    return nil
+  }
+
+  private static func findHoistedToolbar(in navStack: Element) -> ToolbarHoistMatch? {
+    guard let navBarFound = findNavBarPath(in: navStack, path: []) else { return nil }
+    let navBarMaxY = navBarFound.element.frame.maxY
+    let navBarWidth = navBarFound.element.frame.width
+    guard navBarWidth > 0 else { return nil }
+
+    func search(_ el: Element, path: [Int]) -> ToolbarHoistMatch? {
+      guard el.props.visible else { return nil }
+      if path == navBarFound.path { return nil }
+      if !path.isEmpty, let sem = el.props.semanticControl, sem.kind == "navStack" || sem.kind == "sheet" {
+        return nil
+      }
+      if el.kind == .scroll { return nil }
+
+      if case .container(.vertical) = el.kind {
+        let visibleIndices = el.children.indices.filter { el.children[$0].props.visible }
+        if visibleIndices.count >= 2 {
+          let firstIdx = visibleIndices[0]
+          let firstEl = el.children[firstIdx]
+          if abs(firstEl.frame.minY - navBarMaxY) <= 2.5,
+             firstEl.frame.height >= 36.0 && firstEl.frame.height <= 48.0,
+             abs(firstEl.frame.width - navBarWidth) <= 4.0,
+             let extracted = extractToolbarContentIfStrip(firstEl)
+          {
+            var dividerPath: [Int]? = nil
+            var contentIdx = visibleIndices[1]
+            let secondEl = el.children[visibleIndices[1]]
+            if visibleIndices.count >= 3,
+               secondEl.frame.height <= 2.5,
+               abs(secondEl.frame.minY - firstEl.frame.maxY) <= 2.5
+            {
+              dividerPath = path + [visibleIndices[1]]
+              contentIdx = visibleIndices[2]
+            }
+            let contentEl = el.children[contentIdx]
+            let shiftY = contentEl.frame.minY - navBarMaxY
+            if shiftY >= 36.0 && shiftY <= 52.0 {
+              return ToolbarHoistMatch(
+                navBarPath: navBarFound.path,
+                toolbarBarPath: path + [firstIdx],
+                toolbarContentElement: extracted.content,
+                toolbarContentUseChildrenOnly: extracted.childrenOnly,
+                dividerPath: dividerPath,
+                toolbarBarMaxY: firstEl.frame.maxY,
+                shiftY: shiftY,
+                navStackMaxY: navStack.frame.maxY
+              )
+            }
+          }
+        }
+      }
+
+      for (idx, child) in el.children.enumerated() {
+        if let found = search(child, path: path + [idx]) {
+          return found
+        }
+      }
+      return nil
+    }
+
+    return search(navStack, path: [])
+  }
+
+  private static func measureToolbarActionBounds(_ el: Element) -> Rect? {
+    guard el.props.visible else { return nil }
+    var bounds: Rect? = nil
+    func include(_ r: Rect) {
+      guard r.width > 0 && r.height > 0 else { return }
+      if let existing = bounds {
+        let minX = min(existing.minX, r.minX)
+        let minY = min(existing.minY, r.minY)
+        let maxX = max(existing.maxX, r.maxX)
+        let maxY = max(existing.maxY, r.maxY)
+        bounds = Rect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+      } else {
+        bounds = r
+      }
+    }
+    func walk(_ node: Element) {
+      guard node.props.visible else { return }
+      if node.props.semanticControl != nil {
+        include(node.frame)
+        return
+      }
+      switch node.kind {
+      case .text, .button, .image, .shape, .path, .textField, .gradient:
+        include(node.frame)
+      case .styledButton:
+        include(node.frame)
+      case .presentation:
+        if let base = node.children.first { walk(base) }
+      default:
+        if node.props.background != nil || node.props.borderWidth > 0 {
+          include(node.frame)
+        }
+        for child in node.children { walk(child) }
+      }
+    }
+    walk(el)
+    return bounds
   }
 
   private func emitNode(
@@ -527,26 +1193,131 @@ private final class AndroidBackend: RenderBackend {
     originX: Double,
     originY: Double,
     inheritedEnabled: Bool,
+    inheritedDark: Bool? = nil,
     seenCounts: inout [String: Int],
-    orderOut: inout [String]
+    orderOut: inout [String],
+    hoist: ToolbarHoistContext? = nil,
+    path: [Int] = []
   ) {
     guard element.props.visible else { return }
+    // An unselected ViewThatFits candidate has an empty clip. Its fixed-size
+    // descendants must not leak into the navigation bar at the origin.
+    if element.props.clipped && element.frame.size.isEmpty { return }
+    if let h = hoist {
+      if path == h.toolbarBarPath || (h.dividerPath != nil && path == h.dividerPath) {
+        return
+      }
+    }
     if let sbh = element.props.statusBarHidden {
       resolvedStatusBarHidden = sbh
     }
     let effectiveEnabled = inheritedEnabled && element.props.enabled && (element.props.disabledOverride.map { !$0 } ?? true)
+    let effectiveDark = element.props.colorSchemeOverride.map { $0 == .dark } ?? inheritedDark
     let hasSize = !element.frame.size.isEmpty
 
-    // Semantic dual-style controls render natively in Compose (Material 3 or iOS-like)
-    if let sem = element.props.semanticControl {
-      if sem.kind == "sheet" || sem.kind == "navStack" || sem.kind == "listItem" {
+    let emitOriginY: Double
+    let emitHeightDelta: Double
+    if let h = hoist, element.frame.minY >= h.toolbarBarMaxY - 1.0 {
+      emitOriginY = originY + h.shiftY
+      emitHeightDelta = abs(element.frame.maxY - h.navStackMaxY) <= 2.5 ? h.shiftY : 0
+    } else {
+      emitOriginY = originY
+      emitHeightDelta = 0
+    }
+
+    // Semantic controls render with iOS 1:1 visual styling in Compose
+    // A scroll view may carry navigation title metadata. Keep its scroll children.
+    if let sem = element.props.semanticControl, sem.kind != "scroll" {
+      if sem.kind == "navBar" {
+        var slotKeys: [String] = []
+        func collectNavSlots(_ node: Element) {
+          guard node.props.visible else { return }
+          if let slotSem = node.props.semanticControl,
+            slotSem.kind == "navBarLeading" || slotSem.kind == "navBarPrincipal"
+              || slotSem.kind == "navBarTrailing"
+          {
+            var innerKeys: [String] = []
+            for c in node.children {
+              collect(
+                c,
+                originX: node.frame.minX,
+                originY: node.frame.minY,
+                inheritedEnabled: effectiveEnabled,
+                inheritedDark: effectiveDark,
+                seenCounts: &seenCounts,
+                orderOut: &innerKeys
+              )
+            }
+            if !innerKeys.isEmpty {
+              emitNode(
+                RenderNode(
+                  node,
+                  originX: element.frame.minX,
+                  originY: element.frame.minY,
+                  inheritedEnabled: effectiveEnabled,
+                  kindOverride: slotSem.kind,
+                  darkOverride: effectiveDark,
+                  contentWidth: node.frame.width,
+                  contentHeight: node.frame.height
+                ),
+                childKeys: innerKeys,
+                seenCounts: &seenCounts,
+                orderOut: &slotKeys
+              )
+            }
+            return
+          }
+          for c in node.children {
+            collectNavSlots(c)
+          }
+        }
+        for c in element.children {
+          collectNavSlots(c)
+        }
+        if let h = hoist, path == h.navBarPath {
+          if !h.actionKeys.isEmpty {
+            slotKeys.append(contentsOf: h.actionKeys)
+          }
+          emitNode(
+            RenderNode(
+              element,
+              originX: originX,
+              originY: originY,
+              inheritedEnabled: effectiveEnabled,
+              darkOverride: effectiveDark,
+              contentWidth: h.actionsWidth,
+              contentHeight: h.actionsHeight
+            ),
+            childKeys: slotKeys,
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+          return
+        }
+        emitNode(
+          RenderNode(
+            element,
+            originX: originX,
+            originY: emitOriginY,
+            inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
+            heightDelta: emitHeightDelta
+          ),
+          childKeys: slotKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
+        return
+      }
+      if sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" || sem.kind == "tabContent" {
         var childKeys: [String] = []
-        element.children.forEach {
+        for child in element.children {
           collect(
-            $0,
+            child,
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys
           )
@@ -555,10 +1326,12 @@ private final class AndroidBackend: RenderBackend {
           RenderNode(
             element,
             originX: originX,
-            originY: originY,
+            originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
             contentWidth: element.frame.width,
-            contentHeight: element.frame.height
+            contentHeight: element.frame.height + emitHeightDelta,
+            heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
           seenCounts: &seenCounts,
@@ -566,16 +1339,151 @@ private final class AndroidBackend: RenderBackend {
         )
         return
       }
-      if sem.kind == "alert" || hasSize {
+      if sem.kind == "sheet" || sem.kind == "navStack" || sem.kind == "listItem" {
+        var childKeys: [String] = []
+        var childHoist: ToolbarHoistContext? = nil
+        if sem.kind == "navStack", let match = Self.findHoistedToolbar(in: element) {
+          var actionKeys: [String] = []
+          var actionsW = 0.0
+          var actionsH = 0.0
+          let bounds: Rect?
+          if match.toolbarContentUseChildrenOnly {
+            var merged: Rect? = nil
+            for c in match.toolbarContentElement.children {
+              if let r = Self.measureToolbarActionBounds(c) {
+                if let ex = merged {
+                  let minX = min(ex.minX, r.minX)
+                  let minY = min(ex.minY, r.minY)
+                  merged = Rect(x: minX, y: minY, width: max(ex.maxX, r.maxX) - minX, height: max(ex.maxY, r.maxY) - minY)
+                } else {
+                  merged = r
+                }
+              }
+            }
+            bounds = merged
+          } else {
+            bounds = Self.measureToolbarActionBounds(match.toolbarContentElement)
+          }
+          if let bounds, bounds.width > 0 && bounds.height > 0 {
+            actionsW = bounds.width
+            actionsH = bounds.height
+            if match.toolbarContentUseChildrenOnly {
+              for c in match.toolbarContentElement.children {
+                collect(
+                  c,
+                  originX: bounds.minX,
+                  originY: bounds.minY,
+                  inheritedEnabled: effectiveEnabled,
+                  inheritedDark: effectiveDark,
+                  seenCounts: &seenCounts,
+                  orderOut: &actionKeys
+                )
+              }
+            } else {
+              collect(
+                match.toolbarContentElement,
+                originX: bounds.minX,
+                originY: bounds.minY,
+                inheritedEnabled: effectiveEnabled,
+                inheritedDark: effectiveDark,
+                seenCounts: &seenCounts,
+                orderOut: &actionKeys
+              )
+            }
+          }
+          childHoist = ToolbarHoistContext(
+            navBarPath: match.navBarPath,
+            toolbarBarPath: match.toolbarBarPath,
+            dividerPath: match.dividerPath,
+            toolbarBarMaxY: match.toolbarBarMaxY,
+            shiftY: match.shiftY,
+            navStackMaxY: match.navStackMaxY,
+            actionKeys: actionKeys,
+            actionsWidth: actionsW,
+            actionsHeight: actionsH
+          )
+        }
+        var sheetGrabberShift = 0.0
+        for (idx, child) in element.children.enumerated() {
+          if sem.kind == "sheet",
+            child.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator"
+          {
+            sheetGrabberShift = max(sheetGrabberShift, child.frame.height)
+            continue
+          }
+          collect(
+            child,
+            originX: element.frame.minX,
+            originY: element.frame.minY + sheetGrabberShift,
+            inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
+            seenCounts: &seenCounts,
+            orderOut: &childKeys,
+            hoist: childHoist,
+            path: childHoist != nil ? [idx] : []
+          )
+        }
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled),
+          RenderNode(
+            element,
+            originX: originX,
+            originY: emitOriginY,
+            inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
+            contentWidth: element.frame.width,
+            contentHeight: max(0, element.frame.height - sheetGrabberShift) + emitHeightDelta,
+            heightDelta: emitHeightDelta
+          ),
+          childKeys: childKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
+        return
+      }
+      if sem.kind == "searchField" {
+        if hasSize {
+          let innerField = Self.findFirstTextField(in: element)
+          let selfText = element.props.renderedText ?? element.props.text
+          let resolvedText = !selfText.isEmpty
+            ? selfText
+            : (!sem.subtitle.isEmpty ? sem.subtitle : (innerField.map { $0.props.renderedText ?? $0.props.text } ?? ""))
+          let selfPlaceholder = element.props.placeholder.isEmpty ? nil : element.props.placeholder
+          let innerPlaceholder = innerField.flatMap { $0.props.placeholder.isEmpty ? nil : $0.props.placeholder }
+          let resolvedPlaceholder = selfPlaceholder
+            ?? (sem.title.isEmpty ? nil : sem.title)
+            ?? innerPlaceholder
+          let resolvedDark = element.props.colorSchemeOverride.map { $0 == .dark }
+            ?? innerField?.props.colorSchemeOverride.map { $0 == .dark }
+            ?? effectiveDark
+          emitNode(
+            RenderNode(
+              element,
+              originX: originX,
+              originY: emitOriginY,
+              inheritedEnabled: effectiveEnabled,
+              kindOverride: "searchField",
+              idOverride: element.id.rawValue,
+              textOverride: resolvedText,
+              placeholderOverride: resolvedPlaceholder,
+              darkOverride: resolvedDark,
+              heightDelta: emitHeightDelta
+            ),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+        }
+        return
+      }
+      if sem.kind == "alert" || sem.kind == "confirmationDialog" || hasSize {
+        emitNode(
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
         if sem.kind == "nativeSurface", hasSize, element.handlesPointerInput {
-          let hitKind = element.action != nil ? "hitArea" : "dragArea"
+          let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
           emitNode(
-            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -588,20 +1496,63 @@ private final class AndroidBackend: RenderBackend {
     case .text, .button, .image, .shape, .path, .textField, .gradient:
       if hasSize {
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
         if element.kind != .button && element.kind != .textField && element.handlesPointerInput {
-          let hitKind = element.action != nil ? "hitArea" : "dragArea"
+          let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
           emitNode(
-            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
         }
       }
     case .styledButton:
+      if hasSize, let disclosure = Self.detectDisclosureHeader(in: element) {
+        var labelKeys: [String] = []
+        func collectExcludingChevron(_ node: Element) {
+          guard node.props.visible, node.id != disclosure.chevronElementID else { return }
+          if node.children.isEmpty || node.props.semanticControl != nil
+              || node.kind == .text || node.kind == .image || node.kind == .shape
+              || node.kind == .path || node.kind == .button || node.kind == .textField
+          {
+            collect(
+              node,
+              originX: element.frame.minX,
+              originY: element.frame.minY,
+              inheritedEnabled: effectiveEnabled,
+              inheritedDark: effectiveDark,
+              seenCounts: &seenCounts,
+              orderOut: &labelKeys
+            )
+            return
+          }
+          for c in node.children {
+            collectExcludingChevron(c)
+          }
+        }
+        for child in element.children {
+          collectExcludingChevron(child)
+        }
+        emitNode(
+          RenderNode(
+            element,
+            originX: originX,
+            originY: emitOriginY,
+            inheritedEnabled: effectiveEnabled,
+            kindOverride: "disclosureHeader",
+            boolValueOverride: disclosure.expanded,
+            darkOverride: effectiveDark,
+            heightDelta: emitHeightDelta
+          ),
+          childKeys: labelKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
+        return
+      }
       let hasGroupEffect =
         element.props.rotation != 0
         || element.props.scaleX != 1
@@ -616,6 +1567,7 @@ private final class AndroidBackend: RenderBackend {
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys
           )
@@ -627,6 +1579,7 @@ private final class AndroidBackend: RenderBackend {
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
             kindOverride: "hitArea",
+            darkOverride: effectiveDark,
             stripEffects: true
           ),
           seenCounts: &seenCounts,
@@ -636,21 +1589,33 @@ private final class AndroidBackend: RenderBackend {
           RenderNode(
             element,
             originX: originX,
-            originY: originY,
+            originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
-            kindOverride: "group"
+            kindOverride: "group",
+            darkOverride: effectiveDark,
+            heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
       } else {
-        element.children.forEach {
-          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        for (idx, child) in element.children.enumerated() {
+          collect(
+            child,
+            originX: originX,
+            originY: originY,
+            inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
+            seenCounts: &seenCounts,
+            orderOut: &orderOut,
+            hoist: hoist,
+            path: hoist != nil ? path + [idx] : []
+          )
         }
         if hasSize {
           emitNode(
-            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea"),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -663,19 +1628,21 @@ private final class AndroidBackend: RenderBackend {
       var maxBottom = element.frame.height
       for child in element.children {
         maxRight = max(maxRight, child.frame.maxX - element.frame.minX)
-        maxBottom = max(maxBottom, child.frame.maxY - element.frame.minY)
+        // The bottom safeAreaInset overlays this viewport, outside the child frame.
+        maxBottom = max(maxBottom, child.frame.maxY - element.frame.minY + element.props.scrollContentInsets.bottom)
         collect(
           child,
           originX: element.frame.minX,
           originY: element.frame.minY,
           inheritedEnabled: effectiveEnabled,
+          inheritedDark: effectiveDark,
           seenCounts: &seenCounts,
           orderOut: &childKeys
         )
       }
       if element.props.background != nil || element.props.borderWidth > 0 {
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
@@ -684,36 +1651,62 @@ private final class AndroidBackend: RenderBackend {
         RenderNode(
           element,
           originX: originX,
-          originY: originY,
+          originY: emitOriginY,
           inheritedEnabled: effectiveEnabled,
           kindOverride: "scroll",
+          darkOverride: effectiveDark,
           contentWidth: maxRight,
-          contentHeight: maxBottom
+          contentHeight: maxBottom,
+          heightDelta: emitHeightDelta
         ),
         childKeys: childKeys,
         seenCounts: &seenCounts,
         orderOut: &orderOut
       )
     case .layer:
+      if hasSize, let searchField = Self.detectSearchField(in: element) {
+        let resolvedText = searchField.props.renderedText ?? searchField.props.text
+        let resolvedPlaceholder = searchField.props.placeholder.isEmpty ? nil : searchField.props.placeholder
+        let resolvedDark = searchField.props.colorSchemeOverride.map { $0 == .dark }
+          ?? element.props.colorSchemeOverride.map { $0 == .dark }
+          ?? effectiveDark
+        emitNode(
+          RenderNode(
+            element,
+            originX: originX,
+            originY: emitOriginY,
+            inheritedEnabled: effectiveEnabled && searchField.props.enabled,
+            kindOverride: "searchField",
+            idOverride: searchField.id.rawValue,
+            textOverride: resolvedText,
+            placeholderOverride: resolvedPlaceholder,
+            darkOverride: resolvedDark,
+            heightDelta: emitHeightDelta
+          ),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
+        return
+      }
       if element.children.count >= 2 {
         let base = element.children[0]
         let layer = element.children[1]
         if element.props.layerBehind {
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
         } else {
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
         }
       } else {
-        element.children.forEach {
-          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        for (idx, child) in element.children.enumerated() {
+          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
         }
       }
       if hasSize && element.handlesPointerInput {
-        let hitKind = element.action != nil ? "hitArea" : "dragArea"
+        let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
@@ -735,7 +1728,9 @@ private final class AndroidBackend: RenderBackend {
               originY: element.frame.minY,
               inheritedEnabled: effectiveEnabled,
               kindOverride: "shape",
-              stripEffects: true
+              darkOverride: effectiveDark,
+              stripEffects: true,
+              heightDelta: emitHeightDelta
             ),
             seenCounts: &seenCounts,
             orderOut: &childKeys
@@ -747,6 +1742,7 @@ private final class AndroidBackend: RenderBackend {
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys
           )
@@ -755,9 +1751,11 @@ private final class AndroidBackend: RenderBackend {
           RenderNode(
             element,
             originX: originX,
-            originY: originY,
+            originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
-            kindOverride: element.props.clipped ? "clip" : "group"
+            kindOverride: element.props.clipped ? "clip" : "group",
+            darkOverride: effectiveDark,
+            heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
           seenCounts: &seenCounts,
@@ -766,26 +1764,26 @@ private final class AndroidBackend: RenderBackend {
       } else {
         if hasSize && (element.props.background != nil || element.props.borderWidth > 0) {
           emitNode(
-            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
         }
-        element.children.forEach {
-          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        for (idx, child) in element.children.enumerated() {
+          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
         }
       }
       if hasSize && element.handlesPointerInput {
-        let hitKind = element.action != nil ? "hitArea" : "dragArea"
+        let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
       }
     case .presentation:
       if let base = element.children.first {
-        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
       }
     default:
       break
@@ -1148,6 +2146,16 @@ public func androidTap(
   }
 }
 
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativePress")
+public func androidPress(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ pressed: jboolean
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    $0.interact(NodeID(rawValue: Int(id)), .pressed(pressed != 0))
+  }
+}
+
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeTextInput")
 public func androidTextInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ text: jstring?
@@ -1224,6 +2232,24 @@ public func androidDrag(
   guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
   return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.input(id: NodeID(rawValue: Int(id)), event: Int(phase), point: CGPoint(x: x, y: y))
+  }
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeMagnify")
+public func androidMagnify(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
+  _ phase: jint, _ magnification: jdouble, _ velocity: jdouble, _ centerX: jdouble, _ centerY: jdouble
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  let resolvedPhase = MagnifyPhase(rawValue: Int(phase)) ?? .changed
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    _ = $0.performMagnify(
+      id: id == 0 ? nil : NodeID(rawValue: Int(id)),
+      phase: resolvedPhase,
+      magnification: magnification,
+      velocity: velocity,
+      center: CGPoint(x: centerX, y: centerY)
+    )
   }
 }
 
@@ -1335,6 +2361,16 @@ public func androidSurfaceFrame(
   _ = host
   _ = handle
   return AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceRenderFrame() ?? -1
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeFocus")
+public func androidFocus(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ focused: jboolean
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    $0.interact(NodeID(rawValue: Int(id)), .focus(focused != 0))
+  }
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSubmit")

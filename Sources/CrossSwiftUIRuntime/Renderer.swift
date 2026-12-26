@@ -228,6 +228,33 @@
     return pointerArbiter.handle(event, in: tree)
   }
 
+  /// Dispatches a native magnification / two-finger pinch sample through ``pointerArbiter``
+  /// inside a synchronous render transaction.
+  @discardableResult
+  public func performMagnify(
+    id: NodeID? = nil,
+    phase: MagnifyPhase,
+    magnification: Double,
+    velocity: Double = 0,
+    center: CGPoint,
+    timestamp: TimeInterval? = nil
+  ) -> Bool {
+    transactionDepth += 1
+    defer { finishTransaction() }
+    // Native hosts start a single-pointer stream before the second finger arrives.
+    // Discard that stream so lifting the last finger cannot commit a drag or tap.
+    if phase == .began { cancelPointer() }
+    return pointerArbiter.handleMagnify(
+      phase: phase,
+      magnification: magnification,
+      velocity: velocity,
+      center: Point(x: Double(center.x), y: Double(center.y)),
+      timestamp: timestamp ?? clock(),
+      targetID: id?.rawValue,
+      in: tree
+    )
+  }
+
   /// Evaluates any pending long-press in ``pointerArbiter`` against `now` (or `clock()`).
   @discardableResult
   public func checkPointerLongPressTimeout(at now: TimeInterval? = nil) -> Bool {
@@ -299,7 +326,9 @@
       return layoutEngine.measure(current, proposal)
     }
     let savedEnvironment = EnvironmentValues.current
-    EnvironmentValues.current = backend.environment
+    var env = backend.environment
+    env.applyViewportSize(contentSize)
+    EnvironmentValues.current = env
     defer { EnvironmentValues.current = savedEnvironment }
     let raw = normalize(_render(root, path: rootPath))
     return layoutEngine.measure(raw, proposal)
@@ -313,8 +342,18 @@
       return
     }
     guard size != contentSize || invalidateMeasurements else { return }
+    let previousSizeClasses = UserInterfaceSizeClass.resolve(
+      for: contentSize,
+      drawsDesktopControls: backend.environment.drawsDesktopControls
+    )
+    let nextSizeClasses = UserInterfaceSizeClass.resolve(
+      for: size,
+      drawsDesktopControls: backend.environment.drawsDesktopControls
+    )
     if invalidateMeasurements {
       layoutEngine.invalidateMeasurements()
+      evaluations.invalidateAll()
+    } else if previousSizeClasses != nextSizeClasses || mounted?.hasActivePresentation == true {
       evaluations.invalidateAll()
     } else if let mounted,
       abs(size.height - contentSize.height) > 0.5 || abs(size.width - contentSize.width) > 0.5,
@@ -543,6 +582,14 @@
   public func dismissActivePresentation() {
     transactionDepth += 1
     defer { finishTransaction() }
+    // The base tree can contain inactive presentation modifiers. A visible
+    // popup owns its dismissal even when an outer sheet is not presented.
+    if let tree, let index = tree.children.last?.popupPresentationIndex,
+      tree.popupPresentations.indices.contains(index),
+      let dismiss = tree.popupPresentations[index].dismiss {
+      dismiss()
+      return
+    }
     func findDismiss(_ node: Element?) -> (() -> Void)? {
       guard let node else { return nil }
       if let dismiss = node.dismissPresentation { return dismiss }
@@ -597,6 +644,11 @@
       }
     case .focus(let value):
       if value { focused = id } else if focused == id { focused = nil }
+      if node.kind == .textField && !backend.environment.drawsDesktopControls {
+        // The keyboard accessory and tab bar depend on host focus, even when
+        // the field does not declare a SwiftUI FocusState.
+        setNeedsRender()
+      }
       chain.forEach { $0.focusAction?(value) }
     case .pressed(let value): node.pressedAction?(value && node.props.enabled)
     }
@@ -1122,6 +1174,7 @@
     let interactive =
       node.action != nil || node.highPriorityAction != nil || !node.simultaneousActions.isEmpty
       || node.dragAction != nil || node.highPriorityDragAction != nil || !node.simultaneousDragActions.isEmpty
+      || node.hasMagnifyGesture
       || node.longPressAction != nil || node.scrollAction != nil
       || node.secondaryAction != nil || node.doubleTapAction != nil
       || node.doubleTapLocationAction != nil || node.hoverAction != nil
@@ -1365,7 +1418,12 @@
 
   private func buildTree() -> Element {
     let savedEnvironment = EnvironmentValues.current
-    EnvironmentValues.current = backend.environment
+    var env = backend.environment
+    if !env.drawsDesktopControls, let focused {
+      env.hasFocusedEditor = find(focused, in: tree)?.kind == .textField
+    }
+    env.applyViewportSize(contentSize)
+    EnvironmentValues.current = env
     defer { EnvironmentValues.current = savedEnvironment }
     renderPass += 1
     let currentPass = renderPass
@@ -1435,7 +1493,9 @@
     for (key, value) in layoutEngine.lastTimings { lastTimings["layout." + key] = value }
     start = Date.timeIntervalSinceReferenceDate
     let popupBounds = element.hasPresentation ? (backend as? PopupViewport)?.popupBounds : nil
-    element = resolvePresentations(element, in: contentSize, popupBounds: popupBounds)
+    element = resolvePresentations(
+      element, in: contentSize, safeAreaInsets: backend.environment.safeAreaInsets,
+      popupBounds: popupBounds)
     assignKeys(&element)
     StateRegistry.shared.end(root: rootPath)
     _ = resolvePreferences(element)

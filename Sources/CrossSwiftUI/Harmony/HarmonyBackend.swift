@@ -11,6 +11,59 @@ private func harmonyMeasureText(
 ) -> Bool
 
 public enum HarmonyHost {
+  /// Shared by the single-window and multi-surface ArkTS hosts.
+  @MainActor public static func dispatchInput(
+    _ event: Int32, payload: String, id nodeID: NodeID, renderer: Renderer
+  ) {
+    switch event {
+    case 1: renderer.performTap(nodeID)
+    case 2, 3: renderer.interact(nodeID, .hover(event == 2))
+    case 4, 5: renderer.interact(nodeID, .pressed(event == 4))
+    case 7: renderer.input(id: nodeID, event: 7, text: payload)
+    case 8, 9: renderer.interact(nodeID, .focus(event == 8))
+    case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
+    case 11, 20:
+      if let value = Double(payload), value.isFinite {
+        renderer.performDoubleInput(nodeID, value: value, ended: event == 20)
+      }
+    case 12:
+      if let idx = Int(payload) {
+        renderer.performIntInput(nodeID, value: idx)
+      }
+    case 13:
+      if let delta = Int(payload) {
+        renderer.performStepInput(nodeID, delta: delta)
+      }
+    case 14: renderer.performBackInput(nodeID)
+    case 15: renderer.dismissActivePresentation()
+    case 16: _ = renderer.input(id: nodeID, event: 6, value: 13)
+    case 17:
+      if let code = Int(payload) {
+        _ = renderer.input(id: nodeID, event: 6, value: code)
+      }
+    case 21:
+      let parts = payload.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 5, let raw = Int(parts[0]), let phase = MagnifyPhase(rawValue: raw),
+        let scale = Double(parts[1]), scale.isFinite, scale > 0,
+        let velocity = Double(parts[2]), velocity.isFinite,
+        let x = Double(parts[3]), x.isFinite, let y = Double(parts[4]), y.isFinite
+      else { return }
+      renderer.performMagnify(
+        id: nodeID, phase: phase, magnification: scale, velocity: velocity, center: CGPoint(x: x, y: y))
+    case 22:
+      if payload == "cancel" {
+        renderer.cancelPointer()
+        return
+      }
+      let parts = payload.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 3, let phase = Int(parts[0]), (1...3).contains(phase),
+        let x = Double(parts[1]), x.isFinite, let y = Double(parts[2]), y.isFinite
+      else { return }
+      _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: x, y: y))
+    default: break
+    }
+  }
+
   public struct SurfaceConfig {
     public var isTransparent: Bool = false
     public var fixedContentSize: Size? = nil
@@ -223,6 +276,20 @@ public final class HarmonyBackend: RenderBackend {
     lastWindowMeta = nil
   }
 
+  /// Updates the environment's safe-area insets; returns `true` when the value changed.
+  @discardableResult
+  public func setSafeAreaInsets(_ insets: EdgeInsets) -> Bool {
+    let normalized = EdgeInsets(
+      top: max(0, insets.top),
+      leading: max(0, insets.leading),
+      bottom: max(0, insets.bottom),
+      trailing: max(0, insets.trailing)
+    )
+    guard environment.safeAreaInsets != normalized else { return false }
+    environment.safeAreaInsets = normalized
+    return true
+  }
+
   deinit {
     stopAnimationTimer()
   }
@@ -310,7 +377,9 @@ public final class HarmonyBackend: RenderBackend {
     var items: [SnapshotTreeItem<Int, Node>] = []
     let rootID = collectSnapshot(root, into: &items)
 
-    let isDark = environment.colorScheme == .dark
+    // Presentation extraction can wrap the base content in a synthetic stack.
+    let base = root.hasActivePresentation ? root.children.first ?? root : root
+    let isDark = (base.props.colorSchemeOverride ?? environment.colorScheme) == .dark
     let cfg = MainActor.assumeIsolated { HarmonyHost.surfaceConfig(for: surfaceId) }
     var windowTransparent = false
     var windowBleed: Double? = nil
@@ -444,6 +513,18 @@ public final class HarmonyBackend: RenderBackend {
     var enabled: Bool
   }
 
+  private struct VectorIconLayerNode: Equatable, Encodable {
+    var svgPath: String
+    var fill: UInt32?
+    var stroke: UInt32?
+    var strokeWidth: Double
+  }
+
+  private struct VectorIconNode: Equatable, Encodable {
+    var bounds: [Double]
+    var layers: [VectorIconLayerNode]
+  }
+
   private struct Node: Equatable, Encodable {
     var id: Int
     var kind: String
@@ -453,8 +534,13 @@ public final class HarmonyBackend: RenderBackend {
     var placeholder: String
     var secure: Bool
     var multiline: Bool
+    var keyboardType: String?
+    var autocapitalization: String?
+    var submitLabel: String?
+    var boundFocus: Bool?
     var plainTextField: Bool?
     var dark: Bool?
+    var magnifiable: Bool?
     var image: String
     var imageTemplate: Bool?
     var fontSize: Double
@@ -487,6 +573,7 @@ public final class HarmonyBackend: RenderBackend {
     var scrollDirection: String
     var scrollOffsetX: Double
     var scrollOffsetY: Double
+    var scrollBottomInset: Double
     var selected: Bool
     var enabled: Bool
     var hitTesting: Bool
@@ -495,31 +582,34 @@ public final class HarmonyBackend: RenderBackend {
     var gradientColors: [UInt32]?
     var boolValue: Bool
     var doubleValue: Double
+    var dateOffsetSeconds: Int?
     var minValue: Double
     var maxValue: Double
     var stepValue: Double
     var intValue: Int
     var items: [String]?
+    var itemIcons: [String]?
+    var itemIconVectors: [VectorIconNode?]?
     var title: String?
     var subtitle: String?
     var styleName: String?
-    var canGoBack: Bool
     var tint: UInt32?
     var alertActions: [AlertActionNode]?
 
     private enum CodingKeys: String, CodingKey {
       case id, kind, x, y, width, height, text, label, placeholder
-      case secure, multiline, plainTextField, dark, image, imageTemplate
+      case secure, multiline, keyboardType, autocapitalization, submitLabel, boundFocus, plainTextField, dark, magnifiable
+      case image, imageTemplate
       case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
       case path, clipPath, rotation, scaleX, scaleY, dash
       case foreground, background, border, borderWidth, radius, opacity
       case blurRadius, backdropBlurRadius, grayscale
       case shadowColor, shadowRadius, shadowX, shadowY
-      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY
+      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY, scrollBottomInset
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
-      case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
-      case items, title, subtitle, styleName, canGoBack, tint, alertActions
+      case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue
+      case items, itemIcons, itemIconVectors, title, subtitle, styleName, tint, alertActions
     }
 
     /// Compact encoding omits default/zero/false/empty values to minimize N-API JSON payloads.
@@ -536,8 +626,13 @@ public final class HarmonyBackend: RenderBackend {
       if !placeholder.isEmpty { try c.encode(placeholder, forKey: .placeholder) }
       if secure { try c.encode(true, forKey: .secure) }
       if multiline { try c.encode(true, forKey: .multiline) }
+      try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
+      try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
+      try c.encodeIfPresent(submitLabel, forKey: .submitLabel)
+      try c.encodeIfPresent(boundFocus, forKey: .boundFocus)
       try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
       try c.encodeIfPresent(dark, forKey: .dark)
+      try c.encodeIfPresent(magnifiable, forKey: .magnifiable)
       if !image.isEmpty { try c.encode(image, forKey: .image) }
       try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
       if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
@@ -572,6 +667,7 @@ public final class HarmonyBackend: RenderBackend {
       if scrollDirection != "vertical" { try c.encode(scrollDirection, forKey: .scrollDirection) }
       if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
       if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+      if scrollBottomInset != 0 { try c.encode(scrollBottomInset, forKey: .scrollBottomInset) }
       if selected { try c.encode(true, forKey: .selected) }
       if !enabled { try c.encode(false, forKey: .enabled) }
       if !hitTesting { try c.encode(false, forKey: .hitTesting) }
@@ -580,15 +676,17 @@ public final class HarmonyBackend: RenderBackend {
       try c.encodeIfPresent(gradientColors, forKey: .gradientColors)
       if boolValue { try c.encode(true, forKey: .boolValue) }
       if doubleValue != 0 { try c.encode(doubleValue, forKey: .doubleValue) }
+      try c.encodeIfPresent(dateOffsetSeconds, forKey: .dateOffsetSeconds)
       if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
       if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
       if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
       if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
       try c.encodeIfPresent(items, forKey: .items)
+      try c.encodeIfPresent(itemIcons, forKey: .itemIcons)
+      try c.encodeIfPresent(itemIconVectors, forKey: .itemIconVectors)
       try c.encodeIfPresent(title, forKey: .title)
       try c.encodeIfPresent(subtitle, forKey: .subtitle)
       try c.encodeIfPresent(styleName, forKey: .styleName)
-      if canGoBack { try c.encode(true, forKey: .canGoBack) }
       try c.encodeIfPresent(tint, forKey: .tint)
       try c.encodeIfPresent(alertActions, forKey: .alertActions)
     }
@@ -598,10 +696,10 @@ public final class HarmonyBackend: RenderBackend {
   private static let nativeSemanticKinds: Set<String> = ["progressCircular"]
   #else
   private static let nativeSemanticKinds: Set<String> = [
-    "switch", "checkbox", "slider", "segmented", "stepper",
+    "switch", "checkbox", "slider", "segmented", "wheelPicker", "stepper",
     "progressLinear", "progressCircular", "button",
-    "navBar", "tabBar", "alert", "menu", "divider",
-    "nativeSurface",
+    "navBar", "tabBar", "alert", "confirmationDialog", "menu", "divider",
+    "searchField", "datePicker", "nativeSurface",
   ]
   #endif
 
@@ -627,9 +725,29 @@ public final class HarmonyBackend: RenderBackend {
     var resolvedGradient: [UInt32]? = nil
     var includeChildren = true
 
-    if let sem, sem.kind == "navStack" {
-      kind = "navStack"
+    var navBarSlotElements: [Element]? = nil
+    if let sem, sem.kind == "navStack" || sem.kind == "sheet" || sem.kind == "listItem"
+      || sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" || sem.kind == "tabContent"
+      || sem.kind == "navBarLeading" || sem.kind == "navBarPrincipal" || sem.kind == "navBarTrailing"
+    {
+      kind = sem.kind
       includeChildren = true
+    } else if let sem, sem.kind == "navBar", Self.nativeSemanticKinds.contains("navBar") {
+      kind = "navBar"
+      includeChildren = false
+      var slots: [Element] = []
+      func findSlots(_ el: Element) {
+        guard el.props.visible, !(el.props.clipped && el.frame.size.isEmpty) else { return }
+        if let s = el.props.semanticControl,
+          s.kind == "navBarLeading" || s.kind == "navBarPrincipal" || s.kind == "navBarTrailing"
+        {
+          slots.append(el)
+          return
+        }
+        for c in el.children { findSlots(c) }
+      }
+      for c in orderedChildren { findSlots(c) }
+      if !slots.isEmpty { navBarSlotElements = slots }
     } else if let sem, Self.nativeSemanticKinds.contains(sem.kind) {
       kind = sem.kind == "button" ? "semanticButton" : sem.kind
       includeChildren = false
@@ -736,16 +854,28 @@ public final class HarmonyBackend: RenderBackend {
       // while Android's `dragArea` handled them. Children stay in the tree: the
       // overlay is transparent and the content below still paints.
       if kind == "group" && element.acceptsPointerInput {
-        kind = element.action != nil ? "button" : "dragArea"
+        kind = (element.hasDragGesture || element.hasMagnifyGesture)
+          ? "dragArea"
+          : (element.action != nil ? "button" : "dragArea")
       }
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
     let nodeID = element.id.rawValue
     var childIDs: [Int] = []
-    if includeChildren {
+    if let slotElements = navBarSlotElements {
+      childIDs.reserveCapacity(slotElements.count)
+      for slot in slotElements where slot.props.visible {
+        childIDs.append(collectSnapshot(slot, into: &out))
+      }
+    } else if includeChildren {
       childIDs.reserveCapacity(orderedChildren.count)
-      for child in orderedChildren where child.props.visible {
+      for child in orderedChildren where child.props.visible && !(child.props.clipped && child.frame.size.isEmpty) {
+        if sem?.kind == "sheet",
+          child.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator"
+        {
+          continue
+        }
         childIDs.append(collectSnapshot(child, into: &out))
       }
     }
@@ -757,8 +887,13 @@ public final class HarmonyBackend: RenderBackend {
       placeholder: props.placeholder,
       secure: props.secure,
       multiline: props.multiline,
+      keyboardType: props.keyboardType,
+      autocapitalization: props.autocapitalization,
+      submitLabel: props.submitLabel,
+      boundFocus: element.boundFocus,
       plainTextField: props.plainTextField ? true : nil,
       dark: props.colorSchemeOverride.map { $0 == .dark },
+      magnifiable: element.hasMagnifyGesture ? true : nil,
       image: props.imagePath,
       imageTemplate: props.imageTemplate ? true : nil,
       fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),
@@ -785,6 +920,7 @@ public final class HarmonyBackend: RenderBackend {
         ? (props.scrollAxes.contains(.vertical) ? "both" : "horizontal") : "vertical",
       scrollOffsetX: number(props.scrollOffset.x),
       scrollOffsetY: number(props.scrollOffset.y),
+      scrollBottomInset: number(props.scrollContentInsets.bottom),
       selected: AccessibilityTraits(rawValue: props.accessibilityTraits).contains(.isSelected),
       enabled: props.enabled, hitTesting: props.hitTesting,
       gradientKind: resolvedGradientKind,
@@ -792,15 +928,20 @@ public final class HarmonyBackend: RenderBackend {
       gradientColors: resolvedGradient,
       boolValue: sem?.boolValue ?? false,
       doubleValue: number(sem?.doubleValue ?? 0),
+      dateOffsetSeconds: sem.flatMap { control in
+        guard control.kind == "datePicker" else { return nil }
+        return Calendar.current.timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: control.doubleValue))
+      },
       minValue: number(sem?.minValue ?? 0),
       maxValue: number(sem?.maxValue ?? 1),
       stepValue: number(sem?.stepValue ?? 0),
       intValue: sem?.intValue ?? 0,
       items: sem.flatMap { $0.items.isEmpty ? nil : $0.items },
+      itemIcons: sem.flatMap { $0.itemIcons.isEmpty ? nil : $0.itemIcons },
+      itemIconVectors: sem.flatMap { encodeTabIconVectors($0) },
       title: sem.flatMap { $0.title.isEmpty ? nil : $0.title },
       subtitle: sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle },
       styleName: sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName },
-      canGoBack: sem?.canGoBack ?? false,
       tint: SnapshotBridgeHelpers.resolvedTint(sem?.tint),
       alertActions: sem.flatMap { s in
         s.alertActions.isEmpty
@@ -811,8 +952,51 @@ public final class HarmonyBackend: RenderBackend {
     return nodeID
   }
 
+  private func encodeTabIconVectors(_ sem: SemanticControl) -> [VectorIconNode?]? {
+    guard sem.kind == "tabBar" else { return nil }
+    let count = max(sem.items.count, max(sem.itemIcons.count, sem.itemIconVectors.count))
+    guard count > 0 else { return nil }
+    var out: [VectorIconNode?] = []
+    out.reserveCapacity(count)
+    var hasAny = false
+    for i in 0..<count {
+      let vec: VectorImage?
+      if i < sem.itemIconVectors.count, let custom = sem.itemIconVectors[i], !custom.layers.isEmpty {
+        vec = custom
+      } else if i < sem.itemIcons.count, !sem.itemIcons[i].isEmpty {
+        vec = VectorImage.load("sf://\(sem.itemIcons[i])")
+      } else {
+        vec = nil
+      }
+      if let vec, !vec.layers.isEmpty {
+        let b = vec.bounds
+        let layers = vec.layers.map { layer in
+          VectorIconLayerNode(
+            svgPath: layer.path.svgPathData(pixelScale: 1),
+            fill: SnapshotBridgeHelpers.argb(layer.fill),
+            stroke: SnapshotBridgeHelpers.argb(layer.stroke),
+            strokeWidth: SnapshotBridgeHelpers.finite(layer.strokeWidth)
+          )
+        }
+        out.append(VectorIconNode(
+          bounds: [
+            SnapshotBridgeHelpers.finite(b.minX),
+            SnapshotBridgeHelpers.finite(b.minY),
+            SnapshotBridgeHelpers.finite(b.width),
+            SnapshotBridgeHelpers.finite(b.height),
+          ],
+          layers: layers
+        ))
+        hasAny = true
+      } else {
+        out.append(nil)
+      }
+    }
+    return hasAny ? out : nil
+  }
+
   private func scaledCommands(_ path: Path, scale: Double, tx: Double, ty: Double) -> String {
-    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: pixelsPerPoint)
+    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: 1)
   }
 
   private func buttonLabel(_ element: Element) -> String {
@@ -820,6 +1004,6 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   private func commands(_ path: Path) -> String {
-    path.svgPathData(pixelScale: pixelsPerPoint)
+    path.svgPathData(pixelScale: 1)
   }
 }

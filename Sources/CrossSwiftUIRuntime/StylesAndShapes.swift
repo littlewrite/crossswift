@@ -253,6 +253,14 @@ public struct AnyShapeStyle: ShapeStyle, @unchecked Sendable {
 
 extension Color: ShapeStyle {
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color { self }
+
+  public var gradient: LinearGradient {
+    LinearGradient(
+      colors: [self.opacity(0.86), self],
+      startPoint: .top,
+      endPoint: .bottom
+    )
+  }
 }
 
 extension LinearGradient: ShapeStyle {
@@ -622,6 +630,29 @@ extension Font {
     case caption2
 
     var defaultMetrics: (size: CGFloat, weight: Weight) {
+      #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        metrics(mobile: true)
+      #else
+        metrics(mobile: false)
+      #endif
+    }
+
+    func metrics(mobile: Bool) -> (size: CGFloat, weight: Weight) {
+      if mobile {
+        switch self {
+        case .largeTitle: return (34, .regular)
+        case .title: return (28, .regular)
+        case .title2: return (22, .regular)
+        case .title3: return (20, .regular)
+        case .headline: return (17, .semibold)
+        case .body: return (17, .regular)
+        case .callout: return (16, .regular)
+        case .subheadline: return (15, .regular)
+        case .footnote: return (13, .regular)
+        case .caption: return (12, .regular)
+        case .caption2: return (11, .regular)
+        }
+      }
       switch self {
       case .largeTitle: return (26, .regular)
       case .title: return (22, .regular)
@@ -919,6 +950,9 @@ extension View {
       public let font: FontAttribute
       public let strikethroughStyle: StrikethroughStyleAttribute
       public let underlineStyle: UnderlineStyleAttribute
+      public let baselineOffset: BaselineOffsetAttribute
+      public let kern: KernAttribute
+      public let tracking: TrackingAttribute
       public let foundation: FoundationAttributes
 
       public enum ForegroundColorAttribute: AttributedStringKey {
@@ -944,6 +978,21 @@ extension View {
       public enum UnderlineStyleAttribute: AttributedStringKey {
         public typealias Value = _SwiftUILineStyle
         public static let name = "SwiftUI.UnderlineStyle"
+      }
+
+      public enum BaselineOffsetAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.BaselineOffset"
+      }
+
+      public enum KernAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.Kern"
+      }
+
+      public enum TrackingAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.Tracking"
       }
     }
 

@@ -79,7 +79,359 @@ public struct PresentationBackgroundInteraction {
   public static let disabled = Self(enabled: false)
   public static let automatic = Self.disabled
 }
+
+public struct PresentationDetent: Hashable, Sendable {
+  package enum Kind: Hashable, Sendable {
+    case medium
+    case large
+    case fraction(Double)
+    case height(Double)
+  }
+  package let kind: Kind
+  private init(kind: Kind) { self.kind = kind }
+
+  public static let medium = PresentationDetent(kind: .medium)
+  public static let large = PresentationDetent(kind: .large)
+  public static func fraction(_ fraction: CGFloat) -> PresentationDetent {
+    PresentationDetent(kind: .fraction(Double(fraction)))
+  }
+  public static func height(_ height: CGFloat) -> PresentationDetent {
+    PresentationDetent(kind: .height(Double(height)))
+  }
+
+  /// Resolves this detent's sheet height in logical points against `containerHeight`.
+  package func resolvedHeight(in containerHeight: Double) -> Double {
+    let base = max(0, containerHeight)
+    let maxH = base * 0.92
+    switch kind {
+    case .medium:
+      return min(maxH, max(120.0, base * 0.5))
+    case .large:
+      return maxH
+    case .fraction(let f):
+      let clamped = min(1.0, max(0.05, f.isFinite ? f : 0.5))
+      return min(maxH, max(80.0, base * clamped))
+    case .height(let h):
+      let safe = h.isFinite ? h : 300.0
+      return min(maxH, max(80.0, safe))
+    }
+  }
+
+  package var wireSpec: String {
+    switch kind {
+    case .medium: return "medium"
+    case .large: return "large"
+    case .fraction(let f): return "fraction:\(f)"
+    case .height(let h): return "height:\(h)"
+    }
+  }
+
+  package static func sortDetents(
+    _ detents: Set<PresentationDetent>,
+    referenceHeight: Double
+  ) -> [PresentationDetent] {
+    detents.sorted { lhs, rhs in
+      let lh = lhs.resolvedHeight(in: referenceHeight)
+      let rh = rhs.resolvedHeight(in: referenceHeight)
+      if lh != rh { return lh < rh }
+      return lhs.wireSpec < rhs.wireSpec
+    }
+  }
+}
+
+public struct PresentationAdaptation: Equatable, Hashable, Sendable {
+  private let rawValue: Int
+  private init(rawValue: Int) { self.rawValue = rawValue }
+  public static let automatic = PresentationAdaptation(rawValue: 0)
+  public static let none = PresentationAdaptation(rawValue: 1)
+  public static let popover = PresentationAdaptation(rawValue: 2)
+  public static let sheet = PresentationAdaptation(rawValue: 3)
+  public static let fullScreenCover = PresentationAdaptation(rawValue: 4)
+
+  package var wireName: String {
+    switch rawValue {
+    case 1: return "none"
+    case 2: return "popover"
+    case 3: return "sheet"
+    case 4: return "fullScreenCover"
+    default: return "automatic"
+    }
+  }
+}
+
+package struct PresentationConfig {
+  package var detents: Set<PresentationDetent>? = nil
+  package var selectedDetent: PresentationDetent? = nil
+  package var setSelectedDetent: ((PresentationDetent) -> Void)? = nil
+  // Transient displacement from the selected detent. Only a snap changes the binding.
+  var dragOffset: Double = 0
+  var setDragOffset: ((Double) -> Void)?
+  package var dragIndicator: Visibility? = nil
+  package var compactAdaptationHorizontal: PresentationAdaptation? = nil
+  package var compactAdaptationVertical: PresentationAdaptation? = nil
+
+  package init(
+    detents: Set<PresentationDetent>? = nil,
+    selectedDetent: PresentationDetent? = nil,
+    setSelectedDetent: ((PresentationDetent) -> Void)? = nil,
+    dragIndicator: Visibility? = nil,
+    compactAdaptationHorizontal: PresentationAdaptation? = nil,
+    compactAdaptationVertical: PresentationAdaptation? = nil
+  ) {
+    self.detents = detents
+    self.selectedDetent = selectedDetent
+    self.setSelectedDetent = setSelectedDetent
+    self.dragIndicator = dragIndicator
+    self.compactAdaptationHorizontal = compactAdaptationHorizontal
+    self.compactAdaptationVertical = compactAdaptationVertical
+  }
+
+  package mutating func merge(_ other: PresentationConfig) {
+    if detents == nil, let d = other.detents {
+      detents = d
+      dragOffset = other.dragOffset
+      setDragOffset = other.setDragOffset
+    }
+    if selectedDetent == nil, let s = other.selectedDetent { selectedDetent = s }
+    if setSelectedDetent == nil, let fn = other.setSelectedDetent { setSelectedDetent = fn }
+    if dragIndicator == nil, let di = other.dragIndicator { dragIndicator = di }
+    if compactAdaptationHorizontal == nil, let h = other.compactAdaptationHorizontal {
+      compactAdaptationHorizontal = h
+    }
+    if compactAdaptationVertical == nil, let v = other.compactAdaptationVertical {
+      compactAdaptationVertical = v
+    }
+  }
+}
+
+@MainActor
+func extractPresentationConfig(from root: Element) -> PresentationConfig {
+  var result = PresentationConfig()
+  func walk(_ el: Element, isRoot: Bool) {
+    if !isRoot && el.kind == .presentation { return }
+    if let cfg = el.presentationConfig {
+      result.merge(cfg)
+    }
+    for child in el.children {
+      walk(child, isRoot: false)
+    }
+  }
+  walk(root, isRoot: true)
+  return result
+}
+
+func resolveCompactAdaptation(
+  config: PresentationConfig,
+  in env: EnvironmentValues
+) -> PresentationAdaptation? {
+  guard !env.drawsDesktopControls else { return nil }
+  let compactH = env.horizontalSizeClass == .compact
+  let compactV = env.verticalSizeClass == .compact
+  guard compactH || compactV else { return nil }
+  if compactH && compactV {
+    // Compact height wins when a phone rotates into landscape.
+    if let v = config.compactAdaptationVertical, v != .automatic { return v }
+    if let h = config.compactAdaptationHorizontal, h != .automatic { return h }
+    return .automatic
+  }
+  if compactH {
+    return config.compactAdaptationHorizontal ?? .automatic
+  }
+  return config.compactAdaptationVertical ?? .automatic
+}
+
+@MainActor
+func buildConfiguredSheetElement(
+  innerPanel: Element,
+  path: ViewPath,
+  scheme: ColorScheme,
+  isFullScreen: Bool,
+  onDismiss: @escaping () -> Void
+) -> (element: Element, config: PresentationConfig, adaptedToPopover: Bool) {
+  let probeEnv = EnvironmentValues.current
+  let config = extractPresentationConfig(from: innerPanel)
+  let compactAdaptation = resolveCompactAdaptation(config: config, in: probeEnv)
+  if !isFullScreen && compactAdaptation == .popover {
+    return (innerPanel, config, true)
+  }
+  let effectiveFullScreen = isFullScreen || compactAdaptation == .fullScreenCover
+    || (compactAdaptation == .automatic && probeEnv.verticalSizeClass == .compact)
+
+  let sortedDetents: [PresentationDetent] =
+    config.detents.map { PresentationDetent.sortDetents($0, referenceHeight: probeEnv.viewportHeight) } ?? []
+  let activeDetent: PresentationDetent? = {
+    if let selected = config.selectedDetent,
+      config.detents?.contains(selected) == true
+    {
+      return selected
+    }
+    return sortedDetents.first
+  }()
+  let selectedIndex: Int = activeDetent.flatMap { sortedDetents.firstIndex(of: $0) }
+    ?? (sortedDetents.isEmpty ? -1 : 0)
+
+  let showsDragIndicator: Bool = {
+    if effectiveFullScreen { return false }
+    switch config.dragIndicator {
+    case .visible: return true
+    case .hidden: return false
+    case .automatic, .none:
+      return sortedDetents.count > 1
+    }
+  }()
+
+  let setDetent = config.setSelectedDetent
+  let nextDetentAfter: (Int) -> Void = { targetIdx in
+    guard targetIdx >= 0, targetIdx < sortedDetents.count else { return }
+    setDetent?(sortedDetents[targetIdx])
+  }
+
+  var stackChildren: [Element] = []
+  if showsDragIndicator {
+    let grabberView = HStack {
+      Spacer()
+      Capsule()
+        .fill(scheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.24))
+        .frame(width: 56, height: 5)
+      Spacer()
+    }
+    .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
+    .contentShape(Rectangle())
+    .accessibilityIdentifier("SwiftUI.SheetDragIndicator")
+    .onTapGesture {
+      guard sortedDetents.count > 1 else { return }
+      let next = (max(0, selectedIndex) + 1) % sortedDetents.count
+      nextDetentAfter(next)
+    }
+    .gesture(
+      DragGesture(minimumDistance: 16)
+        .onEnded { value in
+          if value.translation.height < -24 {
+            if selectedIndex >= 0 && selectedIndex + 1 < sortedDetents.count {
+              nextDetentAfter(selectedIndex + 1)
+            }
+          } else if value.translation.height > 24 {
+            if selectedIndex > 0 {
+              nextDetentAfter(selectedIndex - 1)
+            } else if value.translation.height > 80 {
+              onDismiss()
+            }
+          }
+        }
+    )
+    stackChildren.append(_render(grabberView, path: path.appending(index: 0)))
+  }
+
+  var bodyFrameProps = NodeProps()
+  bodyFrameProps.fillWidth = true
+  bodyFrameProps.fillHeight = effectiveFullScreen || activeDetent != nil
+  bodyFrameProps.alignment = .top
+  stackChildren.append(Element(kind: .frame, props: bodyFrameProps, children: [innerPanel]))
+
+  var sheetProps = NodeProps()
+  sheetProps.spacing = 0
+  sheetProps.horizontalAlignment = .center
+  sheetProps.background = scheme == .dark ? Color(hex: 0x1e1f24) : Color(hex: 0xf6f6f8)
+  sheetProps.cornerRadius = effectiveFullScreen ? 0 : 12
+  if !effectiveFullScreen {
+    sheetProps.borderColor = scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
+    sheetProps.borderWidth = 1
+  }
+  sheetProps.colorSchemeOverride = scheme
+  sheetProps.semanticControl = SemanticControl(
+    kind: "sheet",
+    boolValue: showsDragIndicator,
+    doubleValue: activeDetent?.resolvedHeight(in: probeEnv.viewportHeight) ?? 0,
+    intValue: selectedIndex,
+    items: sortedDetents.map(\.wireSpec),
+    styleName: effectiveFullScreen ? "fullScreenCover" : "sheet"
+  )
+
+  var sheetEl = Element(kind: .container(.vertical), props: sheetProps, children: stackChildren)
+  var resolvedConfig = config
+  resolvedConfig.selectedDetent = activeDetent
+  sheetEl.presentationConfig = resolvedConfig
+  if !effectiveFullScreen, sortedDetents.count > 1, let preview = config.setDragOffset {
+    sheetEl.semanticDoubleAction = { value, ended in
+      preview(ended || !value.isFinite ? 0 : value)
+    }
+  }
+  sheetEl.semanticIntAction = { idx in
+    config.setDragOffset?(0)
+    nextDetentAfter(idx)
+  }
+  sheetEl.dismissPresentation = onDismiss
+  return (sheetEl, resolvedConfig, false)
+}
+
+private struct PresentationDetentsView<Content: View>: View {
+  let content: Content
+  let detents: Set<PresentationDetent>
+  var selection: Binding<PresentationDetent>? = nil
+  @State private var selectedDetent: PresentationDetent? = nil
+  @State private var dragOffset: Double = 0
+
+  var body: some View {
+    TransformView(content: content) { el in
+      var cfg = el.presentationConfig ?? PresentationConfig()
+      cfg.detents = detents
+      cfg.selectedDetent = selection?.wrappedValue ?? selectedDetent
+      cfg.setSelectedDetent = { next in
+        guard detents.contains(next) else { return }
+        if let selection {
+          if selection.wrappedValue != next { selection.wrappedValue = next }
+        } else if selectedDetent != next {
+          selectedDetent = next
+        }
+      }
+      cfg.dragOffset = dragOffset
+      cfg.setDragOffset = { if dragOffset != $0 { dragOffset = $0 } }
+      el.presentationConfig = cfg
+    }
+  }
+}
+
 extension View {
+  public func presentationDetents(_ detents: Set<PresentationDetent>) -> some View {
+    PresentationDetentsView(content: self, detents: detents)
+  }
+
+  public func presentationDetents(
+    _ detents: Set<PresentationDetent>,
+    selection: Binding<PresentationDetent>
+  ) -> some View {
+    PresentationDetentsView(content: self, detents: detents, selection: selection)
+  }
+
+  public func presentationDragIndicator(_ visibility: Visibility) -> some View {
+    TransformView(content: self) { el in
+      var cfg = el.presentationConfig ?? PresentationConfig()
+      cfg.dragIndicator = visibility
+      el.presentationConfig = cfg
+    }
+  }
+
+  public func presentationCompactAdaptation(_ adaptation: PresentationAdaptation) -> some View {
+    TransformView(content: self) { el in
+      var cfg = el.presentationConfig ?? PresentationConfig()
+      cfg.compactAdaptationHorizontal = adaptation
+      cfg.compactAdaptationVertical = adaptation
+      el.presentationConfig = cfg
+    }
+  }
+
+  public func presentationCompactAdaptation(
+    horizontal: PresentationAdaptation,
+    vertical: PresentationAdaptation
+  ) -> some View {
+    TransformView(content: self) { el in
+      var cfg = el.presentationConfig ?? PresentationConfig()
+      cfg.compactAdaptationHorizontal = horizontal
+      cfg.compactAdaptationVertical = vertical
+      el.presentationConfig = cfg
+    }
+  }
+
   public func presentationBackgroundInteraction(_ interaction: PresentationBackgroundInteraction)
     -> some View
   {
@@ -95,7 +447,20 @@ extension View {
 extension View {
   public func popover<Panel: View>(
     isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
-    arrowEdge: Edge = .top, @ViewBuilder content: () -> Panel
+    @ViewBuilder content: () -> Panel
+  ) -> some View {
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    let preferredEdge = Edge.bottom
+    #else
+    let preferredEdge = Edge.top
+    #endif
+    return popover(isPresented: isPresented, attachmentAnchor: attachmentAnchor,
+      arrowEdge: preferredEdge, content: content)
+  }
+
+  public func popover<Panel: View>(
+    isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
+    arrowEdge: Edge, @ViewBuilder content: () -> Panel
   ) -> some View {
     let alignment: UnitPoint?
     if case .point(let unit) = attachmentAnchor {
@@ -128,6 +493,8 @@ private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
   var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     var children = [_render(content, path: path.appending(index: 0))]
+    var adaptedStyle: PresentationAdaptation? = nil
+    let dismissClosure: () -> Void = { isPresented.wrappedValue = false }
     if isPresented.wrappedValue {
       let savedScroll = EnvironmentValues.current.scrollViewportContext
       let savedStack = EnvironmentValues.current.lazyStackKey
@@ -146,17 +513,56 @@ private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
         EnvironmentValues.current.labelsHidden = savedLabelsHidden
         EnvironmentValues.current.inGroupedForm = savedGroupedForm
       }
-      children.append(_render(panel, path: path.appending(index: 1)))
+      let rawPanel = _render(
+        panel.environment(\.dismiss, DismissAction(dismissClosure)),
+        path: path.appending(index: 1)
+      )
+      if drawsPopoverChrome {
+        let config = extractPresentationConfig(from: rawPanel)
+        if let compact = resolveCompactAdaptation(config: config, in: EnvironmentValues.current) {
+          switch compact {
+          case .sheet, .fullScreenCover:
+            adaptedStyle = compact
+          case .none, .popover:
+            adaptedStyle = nil
+          default:
+            #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+              adaptedStyle = .sheet
+            #else
+              adaptedStyle = nil
+            #endif
+          }
+        }
+      }
+      if let adapted = adaptedStyle {
+        let built = buildConfiguredSheetElement(
+          innerPanel: rawPanel,
+          path: path.appending(index: 1),
+          scheme: colorScheme,
+          isFullScreen: adapted == .fullScreenCover,
+          onDismiss: dismissClosure
+        )
+        children.append(built.element)
+      } else {
+        children.append(rawPanel)
+      }
     }
     var element = Element(kind: .presentation, children: children)
-    element.presentationStyle = drawsPopoverChrome ? .popover : .menuPopover
+    if adaptedStyle != nil {
+      element.presentationStyle = .modal
+      element.presentationCentered = true
+      element.presentationPopoverChrome = false
+      element.dismissOnAction = false
+    } else {
+      element.presentationStyle = drawsPopoverChrome ? .popover : .menuPopover
+      element.presentationPopoverChrome = drawsPopoverChrome
+      element.dismissOnAction = !drawsPopoverChrome
+    }
     element.presentationID = ObjectIdentifier(path)
     element.presentationEdge = edge
     element.presentationAlignment = alignment
-    element.presentationPopoverChrome = drawsPopoverChrome
     element.presentationColorScheme = colorScheme
-    element.dismissOnAction = !drawsPopoverChrome
-    element.dismissPresentation = { isPresented.wrappedValue = false }
+    element.dismissPresentation = dismissClosure
     return element
   }
 }
@@ -279,8 +685,25 @@ package protocol PopupViewport {
   var popupBounds: Rect? { get }
 }
 
-func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = nil) -> Element {
-  let windowBounds = Rect(origin: .zero, size: size)
+private var usesMobilePresentationChrome: Bool {
+  #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+  true
+  #else
+  false
+  #endif
+}
+
+func resolvePresentations(
+  _ root: Element, in size: Size, safeAreaInsets: EdgeInsets = .zero, popupBounds: Rect? = nil,
+  mobileChrome: Bool = usesMobilePresentationChrome
+) -> Element {
+  // Layout already subtracts the safe area from panel sizes. Preserve its origin
+  // when hoisting panels into window coordinates, even for an asymmetric cutout.
+  let windowBounds = Rect(
+    x: safeAreaInsets.leading, y: safeAreaInsets.top,
+    width: max(0, size.width - safeAreaInsets.leading - safeAreaInsets.trailing),
+    height: max(0, size.height - safeAreaInsets.top - safeAreaInsets.bottom)
+  )
   var panels: [Element] = []
   var popupMetas: [PopupPresentationMetadata] = []
   var blocksBackground = false
@@ -324,17 +747,27 @@ func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = n
 
     let natural = LayoutEngine().measuredSize(of: panel)
     // The layout pass has already used the backend's text metrics.
+    let isActionPanel = mobileChrome && panel.props.semanticControl?.kind == "confirmationDialog"
+    if isActionPanel, let dialog = panel.props.semanticControl {
+      // Mobile hosts draw the actions as a vertical list and scroll long lists.
+      let rows = Double(dialog.alertActions.count)
+      let header: Double = (dialog.title.isEmpty ? 0 : 30) + (dialog.subtitle.isEmpty ? 0 : 44)
+      panel.frame.size = Size(
+        width: min(260, max(1, windowBounds.width - 24)),
+        height: min(32 + header + rows * 50, max(1, windowBounds.height - 24)))
+    }
     let width = panel.frame.width > 0 ? panel.frame.width : natural.width
     let height = panel.frame.height > 0 ? panel.frame.height : natural.height
     let anchor = node.frame
     let anchorMidX = anchor.minX + anchor.width * 0.5
     let anchorMidY = anchor.minY + anchor.height * 0.5
-    let cornerRadius = 12.0
+    let cornerRadius = mobileChrome ? min(28.0, height * 0.5) : 12.0
     let arrowHeight = 10.0
     let arrowWidth = 22.0
     let anchorGap = 2.0
     let bounds = isPopup ? popupBounds ?? windowBounds : windowBounds
-    let margin = isPopover ? 8.0 : 4.0
+    let isSheet = node.presentationCentered && panel.props.semanticControl?.kind == "sheet"
+    let margin = isSheet ? 0.0 : (isPopover ? 8.0 : 4.0)
     let left = bounds.minX + margin, right = bounds.maxX - margin
     let top = bounds.minY + margin, bottom = bounds.maxY - margin
 
@@ -383,8 +816,32 @@ func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = n
         x = (px + width > right && px - width >= left) ? (px - width) : px
         y = (py + height > bottom && py - height >= top) ? (py - height) : py
       } else if node.presentationCentered {
-        x = (size.width - width) / 2
-        y = (size.height - height) / 2
+        if isActionPanel {
+          x = anchorMidX - width / 2
+          let above = anchor.minY - height - 8
+          let below = anchor.maxY + 8
+          if above >= top {
+            y = above
+          } else if below + height <= bottom {
+            y = below
+          } else {
+            // A dialog attached to a page has no single button to point at.
+            y = anchorMidY - height - 8
+          }
+        } else if isSheet, panel.props.semanticControl?.styleName == "fullScreenCover" {
+          x = bounds.minX
+          y = bounds.minY
+        } else if isSheet,
+          panel.presentationConfig?.selectedDetent != nil,
+          !EnvironmentValues.current.drawsDesktopControls,
+          bounds.width <= 560
+        {
+          x = bounds.minX + (bounds.width - width) / 2
+          y = bounds.maxY - height - (mobileChrome && height < bounds.height - 8 ? 8 : 0)
+        } else {
+          x = bounds.minX + (bounds.width - width) / 2
+          y = bounds.minY + (bounds.height - height) / 2
+        }
       } else {
         let align = node.presentationAlignment
         switch resolvedEdge {
@@ -501,7 +958,9 @@ func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = n
     }
 
     var props = NodeProps()
-    if node.presentationCentered { props.background = .black.opacity(0.25) }
+    if node.presentationCentered && !isActionPanel {
+      props.background = .black.opacity(mobileChrome ? 0.18 : 0.25)
+    }
     let passThroughBackdrop =
       (parentPopupIndex != nil && style == .menuPopover)
       || (!node.presentationCentered && panel.props.presentationBackgroundEnabled)

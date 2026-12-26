@@ -2273,14 +2273,64 @@ public struct LayoutEngine {
           }
           return nil
         }
-        let proposedW: CGFloat = CGFloat(panel.props.frameWidth ?? panel.props.idealWidth ?? 640)
+        let explicitW = panel.props.frameWidth ?? panel.props.idealWidth
+        // The button is an anchor, not the available width for its popover.
+        let viewportWidth = pass?.viewportSize.width ?? 0
+        let availW = e.presentationPopoverChrome && viewportWidth > 0 && !EnvironmentValues.current.drawsDesktopControls
+          ? viewportWidth : (rect.width > 0 ? rect.width : viewportWidth)
+        let availH = rect.height > 0 ? rect.height : (pass?.viewportSize.height ?? 0)
+        let isSheet = panel.props.semanticControl?.kind == "sheet"
+        let isFullScreenSheet = isSheet && panel.props.semanticControl?.styleName == "fullScreenCover"
+        let activeDetent = isSheet ? panel.presentationConfig?.selectedDetent : nil
+        let isMobileSheet = isSheet && availW > 0 && availW <= 560
+        let defaultW: Double
+        if isFullScreenSheet && availW > 0 {
+          defaultW = availW
+        } else if isMobileSheet {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          defaultW = activeDetent == nil ? availW : max(1, availW - 16)
+          #else
+          defaultW = availW
+          #endif
+        } else {
+          defaultW = availW > 0 ? min(640.0, max(240.0, availW - 24.0)) : 640.0
+        }
+        let proposedW: CGFloat = CGFloat(isFullScreenSheet ? defaultW : (explicitW ?? defaultW))
         let explicitH = panel.props.frameHeight ?? panel.props.idealHeight
+        let detentH: Double? =
+          isFullScreenSheet
+          ? (availH > 0 ? availH : nil)
+          : activeDetent.map { active in
+            let height = active.resolvedHeight(in: availH)
+            guard let config = panel.presentationConfig, config.dragOffset != 0,
+              let detents = config.detents else { return height }
+            // A single drag moves to an adjacent detent. Relayout the whole sheet,
+            // including safeAreaInset and pinned actions, as the finger moves.
+            let heights = detents.map { $0.resolvedHeight(in: availH) }
+            let lower = heights.filter { $0 < height }.max() ?? min(80, height)
+            let upper = heights.filter { $0 > height }.min() ?? height
+            return max(lower, min(upper, height - config.dragOffset))
+          }
         let proposedH: CGFloat? =
-          explicitH.map { CGFloat($0) }
+          detentH.map { CGFloat($0) }
+          ?? explicitH.map { CGFloat($0) }
           ?? unboundedScrollContentHeight(panel, width: proposedW).map { CGFloat(min(520, max(10, $0))) }
         var size = measure(panel, ProposedViewSize(width: proposedW, height: proposedH))
-        if explicitH == nil && size.height > 520 {
-          size.height = 520
+        if isFullScreenSheet && availW > 0 && availH > 0 {
+          size = Size(width: availW, height: availH)
+        } else if let detentH {
+          if explicitW == nil && availW > 0 {
+            size.width = Double(proposedW)
+          }
+          size.height = detentH
+          e.children[1].props.semanticControl?.doubleValue = detentH
+        } else {
+          if explicitW == nil && availW > 0 && size.width > Double(proposedW) {
+            size.width = Double(proposedW)
+          }
+          if explicitH == nil && size.height > 520 {
+            size.height = 520
+          }
         }
         place(
           &e.children[1],

@@ -1184,7 +1184,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(generated.contains("HarmonyHost.configureResources"))
     XCTAssertTrue(generated.contains("swift_set_color_scheme"))
     XCTAssertTrue(generated.contains("usesExternalFrameDriver = true"))
-    XCTAssertTrue(generated.contains("case 16:"))
+    XCTAssertTrue(generated.contains("HarmonyHost.dispatchInput(event, payload: payload, id: nodeID, renderer: renderer)"))
     XCTAssertTrue(generated.contains("case 18:"))
   }
 
@@ -1228,7 +1228,6 @@ final class CrossXcodeBuildTests: XCTestCase {
         "PRODUCT_NAME": "SampleApp",
         "HARMONY_SDK_VERSION": "20.0.0",
         "HARMONY_ABIS": "arm64-v8a, x86_64",
-        "HARMONY_UI_STYLE": "harmony",
       ],
       importedModules: []
     )
@@ -1282,7 +1281,10 @@ final class CrossXcodeBuildTests: XCTestCase {
 
     let indexEts = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/ets/pages/Index.ets"), encoding: .utf8)
     XCTAssertTrue(indexEts.contains("libsampleapp.so"))
-    XCTAssertTrue(indexEts.contains("uiStyle: string = 'harmony'"))
+    XCTAssertFalse(indexEts.contains("uiStyle"))
+    XCTAssertFalse(indexEts.contains("SHOW_STYLE_SWITCHER"))
+    XCTAssertFalse(indexEts.contains("{{INITIAL_UI_STYLE}}"))
+    XCTAssertFalse(indexEts.contains("{{SHOW_STYLE_SWITCHER}}"))
     XCTAssertTrue(indexEts.contains("nativeApp.setColorScheme"))
     XCTAssertTrue(indexEts.contains("displaySync"))
     XCTAssertTrue(indexEts.contains("applyEnvelope"))
@@ -1314,6 +1316,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(hostSwift.contains("HarmonyHost.setMountHandler"))
     XCTAssertTrue(hostSwift.contains("swift_mount_surface"))
     XCTAssertTrue(hostSwift.contains("HarmonyHost.keyEventHandler"))
+    XCTAssertTrue(hostSwift.contains("HarmonyHost.dispatchInput("))
     XCTAssertTrue(hostSwift.contains("CustomLauncher.main()"))
 
     let target = ResolvedTarget(

@@ -60,6 +60,12 @@ private func _lookupInSFSymbolTable(
 internal func lookupBuiltinSFSymbol(
   _ name: String
 ) -> (viewBox: CGRect, strokeWidth: Double, paths: [String])? {
+  #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+  // Framework7 outlines are also filled compound paths, on a 56-unit canvas.
+  if let path = framework7IconPath(name) {
+    return (CGRect(x: 0, y: 0, width: 56, height: 56), 0, [path])
+  }
+  #endif
   let nameUTF8 = Array(name.utf8)
   let box = CGRect(x: 0, y: 0, width: 24, height: 24)
   if let paths = _lookupInSFSymbolTable(nameUTF8, in: _filledSFSymbolTable) {
@@ -195,6 +201,8 @@ rectangle.3.group	M3 4h7v7H3ZM14 4h7v7h-7ZM3 14h18v6H3Z
 rectangle.dashed.badge.record	M5 3h3M10 3h4M16 3h3M3 6v3M3 11v4M21 6v3M5 21h3M10 21h4|M17 17a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z
 rectangle.portrait.and.arrow.right	M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4|M16 17l5-5-5-5|M21 12H9
 sidebar.left	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M9 3v18
+slider.horizontal.below.square.and.square.filled	M2 3h8v9H2Z|M14 3h8v9h-8Z|M16 5h4v5h-4Z|M18 5v5|M2 18h4m6 0h10|M9 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z
+point.topleft.down.curvedto.point.bottomright.up	M5 8v1c0 7 14-1 14 6v1|M5 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z|M19 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z
 slider.horizontal.3	M4 6h16M4 12h16M4 18h16|M8 4v4M16 10v4M10 16v4
 sparkles	M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z|M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9Z
 speaker.wave.2	M11 5 6 9H2v6h4l5 4V5Z|M15.54 8.46a5 5 0 0 1 0 7.07|M19.07 4.93a10 10 0 0 1 0 14.14
@@ -447,6 +455,47 @@ squeeze	M4 12h6M14 12h6|M8 8l-4 4 4 4M16 8l4 4-4 4|M9 4v16M15 4v16
 tornado	M4 5h16M6 9h12M8 13h8M10 17h4|M12 21h.01
 waveform.path	M2 12h20|M4 9v6M8 6v12M12 3v18M16 7v10M20 10v4
 wind	M3 8h11a3 3 0 1 0-3-3|M3 12h16a3 3 0 1 1-3 3|M3 16h8
+app.badge	M14 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8|M19 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z
+archivebox	M2 4a1 1 0 0 1 1-1h18a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1Z|M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8|M10 12h4
+arrow.right.square	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M8 12h8|M12 8l4 4-4 4
+arrow.triangle.turn.up.right.diamond	M12 2.5 21.5 12 12 21.5 2.5 12Z|M9 15v-3a2 2 0 0 1 2-2h4|M13 8l2 2-2 2
+bubble.middle.bottom	M4 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-3.5L12 20.5 9.5 17H6a2 2 0 0 1-2-2Z
+chevron.down.circle	$C|M8 10l4 4 4-4
+chevron.right.circle	$C|M10 8l4 4-4 4
+contextualmenu.and.cursorarrow	M3 3l2.2 7.5 1.7-2.4 2.6-1.4Z|M10 8h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2Z|M11.5 12h6M11.5 15h6M11.5 18h4
+dock.rectangle	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M6 16h12v2H6Z
+ellipsis.circle	$C|M8 12a.75 .75 0 1 0 0-.01Z|M12 12a.75 .75 0 1 0 0-.01Z|M16 12a.75 .75 0 1 0 0-.01Z
+envelope.badge	M14 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-7|M2 7l10 6 4-2.4|M19 2.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5Z
+exclamationmark.octagon	M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86Z|M12 8v4.5|M12 16.5h.01
+eyedropper	M15.5 3a2.83 2.83 0 0 1 4 4L17 9.5l-4-4Z|M11.5 6.5l6 6|M13.5 8.5 5 17l-1.5 3.5L7 19l8.5-8.5
+filemenu.and.selection	M4 4a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z|M4 9h16v4H4Z|M8 6h8|M8 16h8
+flag.slash	M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1Z|M4 22v-7|M2 2l20 20
+gauge.medium	M4.93 18.5a9 9 0 1 1 14.14 0|M12 14a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z|M12 14l4-5
+line.3.horizontal	M4 6h16M4 12h16M4 18h16
+list.bullet.rectangle.portrait	M5 3a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v18a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2Z|M8.5 7h.01M11.5 7h4.5M8.5 12h.01M11.5 12h4.5M8.5 17h.01M11.5 17h4.5
+lock.doc	$D|M9 14h6a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1Z|M10 14v-1.5a2 2 0 0 1 4 0V14
+newspaper	M4 20h14a2 2 0 0 0 2-2V5a1 1 0 0 0-1-1H7a1 1 0 0 0-1 1v13a2 2 0 0 1-2 2Z|M4 20a2 2 0 0 1-2-2V9a1 1 0 0 1 1-1h3|M10 8h6v3h-6Z|M10 14h6M10 17h4
+pencil.circle	$C|M14.5 7.5l2 2-6 6-2.5.5.5-2.5Z
+plusminus.circle	$C|M12 6.5v5M9.5 9h5|M9.5 15.5h5
+rectangle.and.hand.point.up.left	M5 3h10a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2h-1M5 3a2 2 0 0 0-2 2v3a2 2 0 0 0 2 2h3|M10.5 15V8.5a1.5 1.5 0 0 1 3 0V12h3a2 2 0 0 1 2 2v2.5a4.5 4.5 0 0 1-4.5 4.5H12a4 4 0 0 1-3.4-1.9L7.4 17a1.5 1.5 0 0 1 2.3-1.9Z
+safari	$C|M16.24 7.76l-2.12 6.36-6.36 2.12 2.12-6.36Z
+scribble.variable	M3 16c2-5 5-8 8-6s-2 7 1 8 6-6 9-10|M4 20h16
+selection.pin.in.out	M5 5a2 2 0 1 0 0-.01Z|M5 7v7|M19 19a2 2 0 1 0 0-.01Z|M19 17v-7|M9 9h6M9 12h6M9 15h6
+swatchpalette	M4 4a1.5 1.5 0 0 1 1.5-1.5h3A1.5 1.5 0 0 1 10 4v15a3 3 0 0 1-6 0Z|M10 10.5l4.2-4.2a1.5 1.5 0 0 1 2.12 0l2.12 2.12a1.5 1.5 0 0 1 0 2.12L10 19|M9.5 16h10a1.5 1.5 0 0 1 1.5 1.5v3a1.5 1.5 0 0 1-1.5 1.5H7|M7 19h.01
+textformat.abc	M3.5 14a2.2 2.2 0 1 0 4.4 0 2.2 2.2 0 1 0-4.4 0ZM7.9 11.8v4.4|M10.8 7.5v8.7M10.8 14a2.2 2.2 0 1 0 4.4 0 2.2 2.2 0 1 0-4.4 0Z|M20.8 12.4a2.2 2.2 0 1 0 0 3.2
+tray	M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11Z|M2 12h6l2 3h4l2-3h6
+underline	M6 4v7a6 6 0 0 0 12 0V4|M4 20h16
+wifi	M12 19h.01|M8.5 15.5a5 5 0 0 1 7 0|M5 12a10 10 0 0 1 14 0|M2 8.5a15 15 0 0 1 20 0
+wifi.slash	M12 19h.01|M8.5 15.5a5 5 0 0 1 7 0|M5 12a10 10 0 0 1 14 0|M2 8.5a15 15 0 0 1 20 0|M2 2l20 20
+camera.viewfinder	M2 8V5a3 3 0 0 1 3-3h3M16 2h3a3 3 0 0 1 3 3v3M22 16v3a3 3 0 0 1-3 3h-3M8 22H5a3 3 0 0 1-3-3v-3|M6 11q0-1.5 1.5-1.5H9L10 8h4l1 1.5h1.5Q18 9.5 18 11v4q0 1.5-1.5 1.5h-9Q6 16.5 6 15Z|M14 12.5a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z
+doc.questionmark	M6 1.5h12q2 0 2 2v17q0 2-2 2H6q-2 0-2-2v-17q0-2 2-2Z|M9.5 7.5c0-3.4 5-3.4 5 0 0 2-2.5 1.8-2.5 4M12 14h.01M8 18h8
+gauge.with.dots.needle.67percent	M3 18a10 10 0 1 1 18 0|M5 13h.1M7 8.5h.1M12 6.5h.1M19 13h.1|M14 15a2 2 0 1 1-4 0 2 2 0 1 1 4 0ZM13 13.5l4-6
+list.bullet.indent	M2 5h.3M7 5h15M5 12h.3M10 12h12M8 19h.3M13 19h9
+person.badge.minus	M14 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM11 14c-4.5-.5-9 2.2-9 6h9|M22.5 17.5a4.5 4.5 0 1 1-9 0 4.5 4.5 0 1 1 9 0ZM16 17.5h4
+person.crop.circle.badge.checkmark	M3 11a9.5 9.5 0 1 1 10 10|M15.5 9a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM11 14q6-1 8 4|M11.5 17.5a5 5 0 1 1-10 0 5 5 0 1 1 10 0ZM4 17.5l1.5 1.5 3.5-3.5
+rectangle.arrowtriangle.2.outward	M4 7.5h16q1 0 1 1v7q0 1-1 1H4q-1 0-1-1v-7q0-1 1-1Z|M9.5 4 12 1.5 14.5 4ZM9.5 20 12 22.5 14.5 20Z
+slider.horizontal.below.rectangle	M5 2.5h14q2 0 2 2V12q0 2-2 2H5q-2 0-2-2V4.5q0-2 2-2Z|M2 19h10m5 0h5M17 19a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0Z
+waveform.path.ecg	M1.5 13H6l3-10 4 18 3-12 2 4h4.5
 
 
 """
@@ -497,6 +546,48 @@ circle.circle.fill	$C|M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z
 circle.righthalf.filled	$C|M12 2v20|M12 7h5M12 10h7M12 14h7M12 17h5
 sharp.points.fill	M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z
 square.fill	M2 2h20v20H2Z
+circle.fill	$C
+bookmark.fill	M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2Z
+flag.fill	M5 15s1-1 4-1 5 2 8 2 3-1 3-1V3s-1 1-3 1-5-2-8-2-4 1-4 1Z|M3.5 3a1 1 0 0 1 2 0v18a1 1 0 0 1-2 0Z
+play.fill	M6 4.5a1 1 0 0 1 1.5-.86l12 7.5a1 1 0 0 1 0 1.72l-12 7.5A1 1 0 0 1 6 19.5Z
+pause.fill	M5.5 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z|M14.5 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z
+backward.fill	M11.5 5.5a.8.8 0 0 1 1.3.6v11.8a.8.8 0 0 1-1.3.6L3.2 12.6a.8.8 0 0 1 0-1.2Z|M20.5 5.5a.8.8 0 0 1 1.3.6v11.8a.8.8 0 0 1-1.3.6l-8.3-5.9a.8.8 0 0 1 0-1.2Z
+forward.fill	M12.5 5.5a.8.8 0 0 0-1.3.6v11.8a.8.8 0 0 0 1.3.6l8.3-5.9a.8.8 0 0 0 0-1.2Z|M3.5 5.5a.8.8 0 0 0-1.3.6v11.8a.8.8 0 0 0 1.3.6l8.3-5.9a.8.8 0 0 0 0-1.2Z
+hand.draw.fill	M14.5 11V5.5a1.5 1.5 0 0 1 3 0v5.5h.5a2 2 0 0 1 2 2v3.5a5 5 0 0 1-5 5h-2a4.5 4.5 0 0 1-3.8-2.1L7.3 16.5a1.5 1.5 0 0 1 2.4-1.8l1.8 1.8V11a1.5 1.5 0 0 1 3 0Z|M3 11.5c1.2-2.2 3.4-3.5 5.8-3.5 1.3 0 2.4.5 3.2 1.3a1 1 0 0 1-1.4 1.4c-.5-.5-1.1-.7-1.8-.7-1.7 0-3.2.9-4 2.4a1 1 0 1 1-1.8-.9Z
+swift	M20.6 15.8c.9-2.8.3-6.6-2.5-9.8-.4-.4-.9-.9-1.4-1.3 1.4 2.8 1.5 5.6.3 7.7-2.6-1.8-5.4-4.5-7.4-7.1 1.1 2.6 2.9 5.3 5 7.4-2.8-1.4-5.9-3.6-8.4-6.3 1.3 2.7 3.6 5.4 6.5 7.3-2.6.2-5.4-.5-7.9-2.3 1.9 3.6 5.6 6.2 9.9 6.2 2.1 0 4.1-.6 5.6-1.6 1.2.4 2.2 1.2 2.9 2.3.4-1.5.1-3-.6-4.2Z
+checkmark.seal.fill	M12 2l2.4 1.8 3-.4.9 2.9 2.5 1.7-1.1 2.8 1.1 2.8-2.5 1.7-.9 2.9-3-.4L12 22l-2.4-1.8-3 .4-.9-2.9-2.5-1.7 1.1-2.8-1.1-2.8 2.5-1.7.9-2.9 3 .4ZM15.3 8.8l-4.6 4.6-2-2a1 1 0 1 0-1.4 1.4l2.7 2.7a1 1 0 0 0 1.4 0l5.3-5.3a1 1 0 0 0-1.4-1.4Z
+checkmark.shield.fill	M12 2l8 3.5v6c0 5.1-3.4 9.6-8 11-4.6-1.4-8-5.9-8-11v-6ZM15.3 8.8l-4.6 4.6-2-2a1 1 0 1 0-1.4 1.4l2.7 2.7a1 1 0 0 0 1.4 0l5.3-5.3a1 1 0 0 0-1.4-1.4Z
+xmark.shield.fill	M12 2l8 3.5v6c0 5.1-3.4 9.6-8 11-4.6-1.4-8-5.9-8-11v-6ZM8.3 9.7l2.3 2.3-2.3 2.3a1 1 0 1 0 1.4 1.4L12 13.4l2.3 2.3a1 1 0 0 0 1.4-1.4L13.4 12l2.3-2.3a1 1 0 1 0-1.4-1.4L12 10.6 9.7 8.3a1 1 0 0 0-1.4 1.4Z
+xmark.octagon.fill	M7.86 2h8.28L22 7.86v8.28L16.14 22H7.86L2 16.14V7.86ZM8.3 9.7l2.3 2.3-2.3 2.3a1 1 0 1 0 1.4 1.4L12 13.4l2.3 2.3a1 1 0 0 0 1.4-1.4L13.4 12l2.3-2.3a1 1 0 1 0-1.4-1.4L12 10.6 9.7 8.3a1 1 0 0 0-1.4 1.4Z
+paintpalette.fill	M12 2c5.52 0 10 4.03 10 9a5 5 0 0 1-5 5h-2.18a1.7 1.7 0 0 0-1.26 2.85A1.7 1.7 0 0 1 14 20a2 2 0 0 1-2 2 10 10 0 0 1 0-20ZM7.5 9.15a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 1 0 0-2.7ZM11.5 5.65a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 1 0 0-2.7ZM16.5 8.15a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 1 0 0-2.7ZM8.5 14.15a1.35 1.35 0 1 0 0 2.7 1.35 1.35 0 1 0 0-2.7Z
+circle.lefthalf.filled	M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20ZM12 20a8 8 0 0 0 0-16Z
+rectangle.inset.filled	M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1ZM7.5 6.5h9a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1Z
+rectangle.bottomhalf.inset.filled	M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1ZM7.5 11.5h9a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1Z
+rectangle.bottomthird.inset.filled	M5.5 3h13A2.5 2.5 0 0 1 21 5.5v13a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-13A2.5 2.5 0 0 1 5.5 3ZM6 5a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1ZM7.5 13.5h9a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1Z
+arrow.triangle.branch	M11 22V16Q11 11 6 8L4 11 0 2H10L8 6Q10.8 8 12 11 13.2 8 16 6L14 2H24L20 11 18 8Q13 11 13 16V22Z
+wifi.exclamationmark	M1.8 9 0 7q3-3.5 9-4v3Q4.5 6.6 1.8 9ZM5.8 14 4 11.8q2.2-2.2 5-2.6v3.2Q7 13 5.8 14ZM22.2 9 24 7q-3-3.5-9-4v3q4.5.6 7.2 3ZM18.2 14 20 11.8q-2.2-2.2-5-2.6v3.2q2 .6 3.2 1.6ZM10.5 3a1.5 1.5 0 0 1 3 0v10a1.5 1.5 0 0 1-3 0ZM14 19a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z
+archivebox.fill	M3 2h18q2 0 2 2v3H1V4q0-2 2-2ZM3 8.5h18V19q0 2-2 2H5q-2 0-2-2ZM9 11a1 1 0 0 0 0 2h6a1 1 0 0 0 0-2Z
+arrow.left.and.right.square.fill	M6 1h12q5 0 5 5v12q0 5-5 5H6q-5 0-5-5V6q0-5 5-5ZM3 12l5 5 1.5-1.5L7 13h10l-2.5 2.5L16 17l5-5-5-5-1.5 1.5L17 11H7l2.5-2.5L8 7Z
+capsule.inset.filled	M9 3h6a9 9 0 0 1 0 18H9A9 9 0 0 1 9 3ZM9 5a7 7 0 0 0 0 14h6a7 7 0 0 0 0-14ZM9 7h6a5 5 0 0 1 0 10H9A5 5 0 0 1 9 7Z
+checkmark.bubble.fill	M6 2h12q5 0 5 5v7q0 5-5 5h-7l-5 4v-4q-5 0-5-5V7q0-5 5-5ZM5.5 11l5 5 8-9-1.8-1.6-6.3 7.1L7.2 9.3Z
+ellipsis.circle.fill	M23 12a11 11 0 1 1-22 0 11 11 0 1 1 22 0ZM8.5 12a1.7 1.7 0 1 0-3.4 0 1.7 1.7 0 1 0 3.4 0ZM13.7 12a1.7 1.7 0 1 0-3.4 0 1.7 1.7 0 1 0 3.4 0ZM18.9 12a1.7 1.7 0 1 0-3.4 0 1.7 1.7 0 1 0 3.4 0Z
+hand.point.up.left.and.text.fill	M0 2h9v1.7H0ZM0 6h7.5v1.7H0ZM0 10h8.5v1.7H0Z|M12 15 8.4 5.3q-.7-2 1-2.5 1.2-.4 1.9 1.3l3.1 7 .8-.3-.8-2.1q-.5-1.5 1-1.9 1.1-.3 1.7 1.1l1 2.3.7-.3-.7-1.8q-.4-1.3.9-1.6 1-.3 1.6 1l2.6 6.2q2 5.6-3 8-4.7 2.2-8.5-1.4l-5-5.1q-1.1-1.4.2-2.4 1-.7 2.4.3Z
+hand.tap.fill	M1 8a7 7 0 0 1 14 0h-2a5 5 0 1 0-10 0Z|M10.5 15 6.3 8a1.7 1.7 0 0 1 3-1.7L13 12q0-3 3-2 1-2 3 0 2-1 3 2l1 4q1 4-4 6-5 2-9-1l-5-5q-1.5-2 .5-2.8 1.2-.5 5 1.8Z
+list.bullet.rectangle.portrait.fill	M6 1h12q3 0 3 3v16q0 3-3 3H6q-3 0-3-3V4q0-3 3-3ZM6 6v2h2V6ZM10 6v2h8V6ZM6 11v2h2v-2ZM10 11v2h8v-2ZM6 16v2h2v-2ZM10 16v2h8v-2Z
+moon.stars.fill	M10 1a11 11 0 1 0 13 14A10 10 0 0 1 10 1ZM18 1l1 3 3 1-3 1-1 3-1-3-3-1 3-1ZM13 7l.8 2.2L16 10l-2.2.8L13 13l-.8-2.2L10 10l2.2-.8Z
+paperplane.fill	M2 10 21 1q2-1 2 1l-7 20q-.6 2-2 .4L10 15l9-10L8 13l-6-1q-2-1 0-2Z
+rectangle.grid.2x2.fill	M3 3h6q2 0 2 2v4q0 2-2 2H3q-2 0-2-2V5q0-2 2-2ZM15 3h6q2 0 2 2v4q0 2-2 2h-6q-2 0-2-2V5q0-2 2-2ZM3 13h6q2 0 2 2v4q0 2-2 2H3q-2 0-2-2v-4q0-2 2-2ZM15 13h6q2 0 2 2v4q0 2-2 2h-6q-2 0-2-2v-4q0-2 2-2Z
+rectangle.portrait.and.arrow.right.fill	M4 1h9q2 0 2 2v6h-5a3 3 0 0 0 0 6h5v6q0 2-2 2H4q-2 0-2-2V3q0-2 2-2ZM9 11h10l-3-3 1.5-1.5L23 12l-5.5 5.5L16 16l3-3H9Z
+rectangle.split.2x1.fill	M4 3h7v18H4q-3 0-3-3V6q0-3 3-3ZM13 3h7q3 0 3 3v12q0 3-3 3h-7Z
+rectangle.split.3x1.fill	M3 3h4v18H3q-2 0-2-2V5q0-2 2-2ZM9 3h6v18H9ZM17 3h4q2 0 2 2v14q0 2-2 2h-4Z
+shippingbox.fill	M2 6l4-2 10 5-4 2ZM8 3l4-2 10 5-4 2ZM1 7.5l10 5V23L2 18.5q-1-.5-1-2ZM13 12.5l10-5v9q0 1.5-1 2L13 23Z
+sparkles.rectangle.stack.fill	M7 1h10q2 0 2 2H5q0-2 2-2ZM5 4.5h14q2 0 2 2H3q0-2 2-2ZM4 8h16q3 0 3 3v9q0 3-3 3H4q-3 0-3-3v-9q0-3 3-3ZM14 9l-1.3 4.6L8 15l4.7 1.4L14 21l1.3-4.6L20 15l-4.7-1.4ZM7 15l-.8 2.5L4 18.5l2.2.8L7 22l.8-2.7 2.2-.8-2.2-1Z
+square.grid.3x2.fill	M2 4h4q1 0 1 1v5q0 1-1 1H2q-1 0-1-1V5q0-1 1-1ZM10 4h4q1 0 1 1v5q0 1-1 1h-4q-1 0-1-1V5q0-1 1-1ZM18 4h4q1 0 1 1v5q0 1-1 1h-4q-1 0-1-1V5q0-1 1-1ZM2 13h4q1 0 1 1v5q0 1-1 1H2q-1 0-1-1v-5q0-1 1-1ZM10 13h4q1 0 1 1v5q0 1-1 1h-4q-1 0-1-1v-5q0-1 1-1ZM18 13h4q1 0 1 1v5q0 1-1 1h-4q-1 0-1-1v-5q0-1 1-1Z
+square.stack.3d.forward.dottedline.fill	M15 1q1-1 2 0l6 11-6 11q-1 1-2 0L9 12ZM9 1h2.5l-6 11 6 11H9L3 12ZM5 1h2L5 5H3ZM2 7h2l-2 4H0ZM0 13h2l2 4H2ZM3 19h2l2 4H5Z
+square.stack.3d.up.fill	M1 7 12 1l11 6-11 6ZM1 12l3-1.6 8 4.5 8-4.5 3 1.6-11 6ZM1 17l3-1.6 8 4.5 8-4.5 3 1.6-11 6Z
+square.stack.fill	M7 1h10q2 0 2 2H5q0-2 2-2ZM5 4.5h14q2 0 2 2H3q0-2 2-2ZM5 8h14q3 0 3 3v9q0 3-3 3H5q-3 0-3-3v-9q0-3 3-3Z
+sun.max.fill	M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM11 0h2v4h-2ZM11 20h2v4h-2ZM0 11h4v2H0ZM20 11h4v2h-4ZM3 4.5 4.5 3l3 3L6 7.5ZM16.5 18l1.5-1.5 3 3-1.5 1.5ZM3 19.5l3-3 1.5 1.5-3 3ZM16.5 6l3-3L21 4.5l-3 3Z
+tag.fill	M4 2h7q1 0 2 1l9 9q2 2 0 4l-6 6q-2 2-4 0l-9-9q-1-1-1-2V4q0-2 2-2ZM9 7a2 2 0 1 0-4 0 2 2 0 1 0 4 0Z
 
 
 """

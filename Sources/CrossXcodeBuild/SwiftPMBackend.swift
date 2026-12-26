@@ -80,9 +80,11 @@ public final class SwiftPMBackend {
     options: XcodeBuildOptions
   ) throws -> BuiltTargetArtifacts {
     let fm = FileManager.default
+    let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
+    try SwiftSourceUtilities.validateNativeImports(modules, for: platform)
     let crossSwiftRoot = try Self.resolveCrossSwiftRoot(explicit: options.crossSwiftPath)
     let nativeAPISwiftRoot: URL?
-    if platform == .android {
+    if platform == .android || (platform == .harmonyos && modules.contains("SwiftArkUI")) {
       nativeAPISwiftRoot = nil
     } else if platform == .wasm {
       nativeAPISwiftRoot = try? Self.resolveNativeAPISwiftRoot(
@@ -126,6 +128,30 @@ public final class SwiftPMBackend {
     )
 
     if platform == .harmonyos {
+      if modules.contains("SwiftArkUI") {
+        let harmony = try SwiftArkUIBuilder.build(
+          project: project,
+          configuration: configuration,
+          buildRoot: buildRoot,
+          compiledAssets: compiledAssets,
+          crossSwiftRoot: crossSwiftRoot,
+          quiet: options.quiet
+        )
+        let swiftExe = (try? locateSwiftExecutable()) ?? URL(fileURLWithPath: "/usr/bin/swift")
+        return BuiltTargetArtifacts(
+          targetPlatform: .harmonyos,
+          architecture: .arm64,
+          executableURL: harmony.appObjectURL,
+          buildDirectory: buildRoot,
+          scratchDirectory: scratchDir,
+          compiledAssets: compiledAssets,
+          swiftExecutableURL: swiftExe,
+          crossSwiftRoot: crossSwiftRoot,
+          wasmPackageDirectory: nil,
+          harmonyArtifacts: harmony,
+          adaptedRemotePackageDirectories: []
+        )
+      }
       guard let nativeAPISwiftRoot else {
         throw BuildBackendError.nativeAPINotFound(crossSwiftRoot.deletingLastPathComponent().path)
       }
@@ -189,6 +215,35 @@ public final class SwiftPMBackend {
         wasmPackageDirectory: nil,
         harmonyArtifacts: harmony,
         adaptedRemotePackageDirectories: Array(adaptedPackages.remote.values)
+      )
+    }
+
+    if platform == .android && modules.contains("SwiftCompose") {
+      let android = try SwiftComposeBuilder.build(
+        project: project,
+        configuration: configuration,
+        buildRoot: buildRoot,
+        scratchDir: scratchDir,
+        crossSwiftRoot: crossSwiftRoot,
+        quiet: options.quiet
+      )
+      let firstAbi = android.abis.first ?? "arm64-v8a"
+      let primarySO = android.jniLibsDirectory
+        .appendingPathComponent("\(firstAbi)/lib\(android.libraryName).so")
+      let swiftExe = (try? locateSwiftExecutable()) ?? URL(fileURLWithPath: "/usr/bin/swift")
+      return BuiltTargetArtifacts(
+        targetPlatform: .android,
+        architecture: firstAbi == "x86_64" ? .x64 : .arm64,
+        executableURL: primarySO,
+        buildDirectory: buildRoot,
+        scratchDirectory: scratchDir,
+        compiledAssets: compiledAssets,
+        swiftExecutableURL: swiftExe,
+        crossSwiftRoot: crossSwiftRoot,
+        wasmPackageDirectory: nil,
+        harmonyArtifacts: nil,
+        androidArtifacts: android,
+        adaptedRemotePackageDirectories: []
       )
     }
 
@@ -616,8 +671,10 @@ public final class SwiftPMBackend {
     scratchDirectory: URL?
   ) -> URL {
     let slug = ProcessRunner.sanitizedSlug(project.mainTarget.executableName).prefix(16)
+    let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
+    let moduleSuffix = modules.sorted().map { "|\($0)" }.joined()
     let hash = ProcessRunner.fnv1aHex(
-      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)")
+      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(moduleSuffix)")
 
     if let scratch = scratchDirectory {
       return scratch.appendingPathComponent("\(slug)-\(hash)").standardizedFileURL
@@ -1248,10 +1305,13 @@ public final class SwiftPMBackend {
             if platform == .wasm && foundationMode != .full {
               rewritten = Self.rewriteFoundationImport(content, mode: foundationMode)
             } else {
-              rewritten = Self.preprocessSwiftSourceForCrossPlatform(
+              let desktop = Self.preprocessSwiftSourceForCrossPlatform(
                 content,
                 useFoundationEssentials: foundationMode != .full
               )
+              rewritten = foundationMode == .none
+                ? Self.rewriteFoundationImport(desktop, mode: .none)
+                : desktop
             }
             if rewritten != content {
               if (try? fm.destinationOfSymbolicLink(atPath: destURL.path)) != nil {
@@ -1862,7 +1922,7 @@ public final class SwiftPMBackend {
       ?? project.mainTarget.buildSettings["CROSS_SWIFTUI_FOUNDATION"]
     if let envVal, !envVal.isEmpty {
       switch envVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-      case "none", "zero": return platform == .wasm ? .none : .essentials
+      case "none", "zero": return .none
       case "essentials": return .essentials
       case "full": return .full
       default: break
@@ -1936,7 +1996,7 @@ public final class SwiftPMBackend {
       return .full
     }
 
-    if platform == .wasm {
+    if platform == .wasm || platform == .windows {
       let requiresEssentialsTokens = [
         "JSONDecoder", "JSONEncoder", "PropertyListDecoder", "PropertyListEncoder",
         "URLComponents", "URLQueryItem", "Predicate<", "#Predicate",
@@ -2548,6 +2608,9 @@ public final class SwiftPMBackend {
           }
           if configuration == .release {
             flags += ["-Xlinker", "/OPT:REF", "-Xlinker", "/OPT:ICF", "-Xlinker", "/DEBUG:NONE"]
+          } else {
+            // Keep CodeView PDB debugging but drop unreferenced code (and the DLLs only it imports).
+            flags += ["-Xlinker", "/OPT:REF"]
           }
           if let compiledResourceURL {
             flags += ["-Xlinker", compiledResourceURL.path]
