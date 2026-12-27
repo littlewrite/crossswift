@@ -2,6 +2,76 @@ import SwiftCompose
 import XCTest
 
 final class SwiftComposeDSLTests: XCTestCase {
+  func testTextInheritsTypographyUnlessARoleIsProvided() throws {
+    let session = ComposeSession {
+      Column {
+        Text("Inherit")
+        Text("Override", typography: .displayLarge, fontSize: 16, fontWeight: .medium)
+      }
+    }
+    defer { session.close() }
+    let root = try XCTUnwrap(session.render().root)
+    let inherited = try XCTUnwrap(root.children.first)
+    let styled = try XCTUnwrap(root.children.last)
+    XCTAssertNil(inherited.props.first { $0.propId == ComposePropID.typography })
+    XCTAssertEqual(
+      styled.props.first { $0.propId == ComposePropID.typography }?.value,
+      .enumCode(TypographyRole.displayLarge.rawValue))
+    XCTAssertEqual(styled.props.first { $0.propId == ComposePropID.fontSize }?.value, .double(16))
+    XCTAssertEqual(
+      styled.props.first { $0.propId == ComposePropID.fontWeight }?.value,
+      .enumCode(FontWeight.medium.rawValue))
+  }
+
+  func testSystemColorsAreScopedAndRefreshOnlyOnChange() throws {
+    let roles = ComposeSystemTheme.Role.allCases
+    let light = roles.map { "\($0.rawValue)=ff112233" }.joined(separator: ",")
+    let dark = roles.reversed().map { "\($0.rawValue)=ffaabbcc" }.joined(separator: ",")
+    let initial = ComposeSystemTheme(isDark: false, light: light, dark: dark)
+    let updated = ComposeSystemTheme(isDark: true, light: light, dark: dark)
+    func screen() -> Text {
+      let theme = ComposeSystemTheme.current
+      let colors = theme?.isDark == true ? theme?.dark : theme?.light
+      return Text("Preview", color: colors?[.primary])
+    }
+    let session = ComposeSession { screen() }
+    let other = ComposeSession { screen() }
+    defer { session.close(); other.close() }
+    session.updateSystemTheme(initial)
+    let root = try XCTUnwrap(session.render().root)
+    XCTAssertEqual(root.props.first { $0.propId == ComposePropID.color }?.value, .color(0xFF11_2233))
+    XCTAssertNil(ComposeSystemTheme.current)
+    XCTAssertNil(other.render().root?.props.first { $0.propId == ComposePropID.color })
+    session.updateSystemTheme(initial)
+    XCTAssertNil(session.renderIfNeeded())
+    session.updateSystemTheme(updated)
+    let changed = try XCTUnwrap(session.renderIfNeeded())
+    XCTAssertNotEqual(changed.mode, NativeCommitMode.noop.rawValue)
+    let color = session.currentRoot?.props.first { $0.propId == ComposePropID.color }
+    XCTAssertEqual(color?.value, .color(0xFFAA_BBCC))
+    for invalid in ["", "primary=ff112233", light + ",primary=ff112233"] {
+      let fallback = ComposeSystemTheme(isDark: true, light: invalid, dark: dark)
+      XCTAssertTrue(fallback.isDark)
+      XCTAssertNil(fallback.light)
+      XCTAssertNil(fallback.dark)
+    }
+  }
+
+  func testNavigationBarOnlyEmitsAnExplicitContainerColor() throws {
+    let session = ComposeSession {
+      Column {
+        NavigationBar { Text("Default") }
+        NavigationBar(containerColor: 0xFFE8E8E6) { Text("Custom") }
+      }
+    }
+    defer { session.close() }
+    let root = try XCTUnwrap(session.render().root)
+    let colors = root.children.map { bar in
+      bar.props.first { $0.propId == ComposePropID.containerColor }?.value
+    }
+    XCTAssertEqual(colors, [nil, .color(0xFFE8E8E6)])
+  }
+
   func testContextMenuDispatchAndSystemLinks() throws {
     var selections = [Int]()
     let session = ComposeSession {
@@ -543,7 +613,8 @@ final class SwiftComposeDSLTests: XCTestCase {
 
     let themeRoot = try XCTUnwrap(host.root)
     XCTAssertEqual(themeRoot.kindId, ComposeKindID.theme)
-    XCTAssertEqual(themeRoot.props.count, 30)
+    XCTAssertEqual(themeRoot.props.count, 31)
+    XCTAssertEqual(themeRoot.props.first { $0.propId == ComposePropID.useSystemTypography }?.value, .bool(false))
 
     let col = themeRoot.children[0]
     XCTAssertEqual(col.kindId, ComposeKindID.column)

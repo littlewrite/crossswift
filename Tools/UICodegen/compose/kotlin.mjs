@@ -1,6 +1,9 @@
 import { toScreamingSnake } from '../shared/naming.mjs'
 
 export function emitComposeKotlin(schema) {
+  const typographyRoles = schema.enums.find(e => e.name === 'TypographyRole').cases
+    .map(role => `        ${role.code} -> typography.${role.name}`)
+    .join('\n')
   const kindConsts = schema.components
     .map(c => `    const val ${toScreamingSnake(c.key)}: Int = ${c.id}`)
     .join('\n')
@@ -97,9 +100,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Typography
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -167,6 +173,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -518,7 +526,10 @@ object ComposeWireDecoder {
     }
 }
 
-internal data class ListPosition(val index: Int, val offset: Int, val appBarOffset: Float)
+internal data class ListPosition(
+    val index: Int, val offset: Int,
+    val appBarLimit: Float, val appBarOffset: Float, val contentOffset: Float,
+)
 
 class ComposeWireStore {
     // Keep only offsets, never a composition or a reference to its list contents.
@@ -921,22 +932,64 @@ private fun WireNode.slotChildren(slotId: Int): List<WireNode> = slots.firstOrNu
 
 private val LocalTopAppBarScrollBehavior = compositionLocalOf<TopAppBarScrollBehavior?> { null }
 
-private val BACK_ARROW_VECTOR = WireVectorLeaf(
+// Android exposes role-specific system fonts on some devices. Keep the
+// inherited Material family when Android resolves an unknown name to Default.
+private fun TextStyle.systemRole(role: String): TextStyle {
+    val face = android.graphics.Typeface.create("variable-" + role, android.graphics.Typeface.NORMAL)
+    return copy(
+        fontFamily = if (face == android.graphics.Typeface.DEFAULT) fontFamily else FontFamily(face),
+        letterSpacing = 0.sp,
+    )
+}
+
+private fun Typography.systemTypography(): Typography = copy(
+    // Material 3 uses headlineMedium for the expanded large app bar.
+    headlineMedium = displaySmall.systemRole("display-small-emphasized").copy(fontWeight = FontWeight.Medium),
+    titleLarge = titleLarge.systemRole("title-large-emphasized").copy(fontWeight = FontWeight.Medium),
+    titleMedium = titleMedium.systemRole("title-medium"),
+    titleSmall = titleSmall.systemRole("title-small"),
+    bodyLarge = bodyLarge.systemRole("body-large"),
+    bodyMedium = bodyMedium.systemRole("body-medium"),
+    bodySmall = bodySmall.systemRole("body-small"),
+    labelLarge = labelLarge.systemRole("label-large"),
+    labelMedium = labelMedium.systemRole("label-medium"),
+    labelSmall = labelSmall.systemRole("label-small"),
+)
+
+@Composable
+private fun textStyle(role: Int?): TextStyle {
+    val typography = MaterialTheme.typography
+    return when (role) {
+${typographyRoles}
+        else -> LocalTextStyle.current
+    }
+}
+
+private val LocalSystemTypography = compositionLocalOf { false }
+
+private fun chromeVector(path: String, mirror: Boolean = false, stroke: Double = 0.0) = WireVectorLeaf(
     viewBoxWidth = 24.0,
     viewBoxHeight = 24.0,
-    autoMirrorInRTL = true,
+    autoMirrorInRTL = mirror,
     layers = listOf(
         WireVectorLayer(
-            svgPath = "M20,11H7.83l5.59-5.59L12,4l-8,8l8,8l1.41-1.41L7.83,13H20V11z",
+            svgPath = path,
             fillRule = "nonzero",
             fillColor = null,
-            fillCurrentContent = true,
+            fillCurrentContent = stroke == 0.0,
             strokeColor = null,
-            strokeCurrentContent = false,
-            strokeWidth = 0.0,
+            strokeCurrentContent = stroke > 0.0,
+            strokeWidth = stroke,
         )
     ),
 )
+
+private val BACK_ARROW_VECTOR = chromeVector(
+    "M20,11H7.83l5.59-5.59L12,4l-8,8l8,8l1.41-1.41L7.83,13H20V11z",
+    mirror = true,
+)
+private val SEARCH_VECTOR = chromeVector("M16 10A6 6 0 1 1 4 10A6 6 0 1 1 16 10M14.25 14.25L21 21", stroke = 2.0)
+private val CLEAR_VECTOR = chromeVector("M6 6L18 18M6 18L18 6", stroke = 2.0)
 
 private fun findTopAppBarStyle(nodes: List<WireNode>): Int? {
     for (child in nodes) {
@@ -1308,14 +1361,19 @@ private fun RenderComposeNode(
                 onThemeModeChange?.invoke(darkTheme)
             }
 
-            MaterialTheme(colorScheme = colorScheme) {
-                Surface(
-                    modifier = modifier,
-                    color = colorScheme.background,
-                    contentColor = colorScheme.onBackground,
-                ) {
-                    for (child in node.children) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+            val useSystemTypography = node.boolProp(ComposePropID.USE_SYSTEM_TYPOGRAPHY, false)
+            val inherited = MaterialTheme.typography
+            val typography = if (useSystemTypography) remember(inherited) { inherited.systemTypography() } else inherited
+            CompositionLocalProvider(LocalSystemTypography provides useSystemTypography) {
+                MaterialTheme(colorScheme = colorScheme, typography = typography) {
+                    Surface(
+                        modifier = modifier,
+                        color = colorScheme.background,
+                        contentColor = colorScheme.onBackground,
+                    ) {
+                        for (child in node.children) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
                     }
                 }
             }
@@ -1368,9 +1426,15 @@ private fun RenderComposeNode(
             val scrollBehavior = if (topBarStyle == 2 || topBarStyle == 3) {
                 val listKey = contentNodes.singleOrNull()?.stringProp(ComposePropID.SCROLL_KEY).orEmpty()
                 key(store.sessionEpoch, listKey) {
-                    val offset = store.listPositions[listKey]?.appBarOffset ?: 0f
+                    // Material computes the title crossfade from offset / limit.
+                    // Restore both before the first layout, including a partially collapsed bar.
+                    val saved = store.listPositions[listKey]
                     TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
-                        state = rememberTopAppBarState(initialHeightOffset = offset),
+                        state = rememberTopAppBarState(
+                            initialHeightOffsetLimit = saved?.appBarLimit ?: -Float.MAX_VALUE,
+                            initialHeightOffset = saved?.appBarOffset ?: 0f,
+                            initialContentOffset = saved?.contentOffset ?: 0f,
+                        ),
                     )
                 }
             } else {
@@ -1455,15 +1519,20 @@ private fun RenderComposeNode(
                     RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                 }
             }
+            val barColors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+            )
             when (style) {
                 1 -> CenterAlignedTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
                 )
                 2 -> MediumTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1471,6 +1540,7 @@ private fun RenderComposeNode(
                 )
                 3 -> LargeTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1478,6 +1548,7 @@ private fun RenderComposeNode(
                 )
                 else -> TopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1486,7 +1557,10 @@ private fun RenderComposeNode(
         }
 
         ComposeKindID.NAVIGATION_BAR -> {
-            NavigationBar(modifier = modifier) {
+            NavigationBar(
+                modifier = modifier,
+                containerColor = node.colorProp(ComposePropID.CONTAINER_COLOR) ?: NavigationBarDefaults.containerColor
+            ) {
                 for (child in node.children) {
                     if (child.kindId == ComposeKindID.NAVIGATION_BAR_ITEM) {
                         RenderNavigationBarItem(child, store, onEventJson, onThemeModeChange)
@@ -1689,36 +1763,58 @@ private fun RenderComposeNode(
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val changeToken = node.handlerProp(ComposePropID.ON_QUERY_CHANGE) ?: 0L
             val searchToken = node.handlerProp(ComposePropID.ON_SEARCH) ?: 0L
+            val focus = LocalFocusManager.current
+            val changeQuery: (String) -> Unit = { nextQuery ->
+                if (enabled && changeToken != 0L) {
+                    store.dispatchControlledString(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.QUERY,
+                        handlerToken = changeToken,
+                        newValue = nextQuery,
+                        isComposing = false,
+                        onEventJson = onEventJson,
+                    )
+                }
+            }
             SearchBar(
                 inputField = {
-                    SearchBarDefaults.InputField(
-                        query = queryText,
-                        onQueryChange = { nextQuery ->
-                            store.dispatchControlledString(
-                                nodeId = node.nodeId,
-                                propId = ComposePropID.QUERY,
-                                handlerToken = changeToken,
-                                newValue = nextQuery,
-                                isComposing = false,
-                                onEventJson = onEventJson,
-                            )
-                        },
-                        onSearch = { submitted ->
-                            if (searchToken != 0L) {
-                                store.dispatchAction(
-                                    nodeId = node.nodeId,
-                                    propId = ComposePropID.ON_SEARCH,
-                                    handlerToken = searchToken,
-                                    value = WireValue.stringVal(submitted),
-                                    onEventJson = onEventJson,
-                                )
-                            }
-                        },
-                        expanded = false,
-                        onExpandedChange = {},
-                        enabled = enabled,
-                        placeholder = placeholderText?.let { { Text(it) } },
-                    )
+                    val searchStyle = if (LocalSystemTypography.current) {
+                        MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp, lineHeight = 28.sp)
+                    } else {
+                        LocalTextStyle.current
+                    }
+                    CompositionLocalProvider(LocalTextStyle provides searchStyle) {
+                        SearchBarDefaults.InputField(
+                            query = queryText,
+                            onQueryChange = changeQuery,
+                            leadingIcon = { RenderVectorIcon(SEARCH_VECTOR, 24.0, null, Modifier) },
+                            trailingIcon = if (queryText.isNotEmpty()) {
+                                {
+                                    IconButton(enabled = enabled, onClick = { changeQuery("") }) {
+                                        RenderVectorIcon(CLEAR_VECTOR, 24.0, "Clear search", Modifier)
+                                    }
+                                }
+                            } else null,
+                            onSearch = { submitted ->
+                                focus.clearFocus()
+                                if (searchToken != 0L) {
+                                    store.dispatchAction(
+                                        nodeId = node.nodeId,
+                                        propId = ComposePropID.ON_SEARCH,
+                                        handlerToken = searchToken,
+                                        value = WireValue.stringVal(submitted),
+                                        onEventJson = onEventJson,
+                                    )
+                                }
+                            },
+                            expanded = false,
+                            onExpandedChange = {},
+                            enabled = enabled,
+                            placeholder = placeholderText?.let { hint ->
+                                { Text(hint, style = if (LocalSystemTypography.current) searchStyle else LocalTextStyle.current) }
+                            },
+                        )
+                    }
                 },
                 expanded = false,
                 onExpandedChange = {},
@@ -2471,11 +2567,13 @@ private fun RenderComposeNode(
                 if (scrollKey.isNotEmpty()) {
                     val epoch = store.sessionEpoch
                     val appBar = LocalTopAppBarScrollBehavior.current?.state
-                    DisposableEffect(store, state) {
+                    DisposableEffect(store, state, appBar) {
                         onDispose {
                             if (store.active && !store.terminated && store.sessionEpoch == epoch) {
                                 store.listPositions[scrollKey] = ListPosition(
-                                    state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, appBar?.heightOffset ?: 0f,
+                                    state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset,
+                                    appBar?.heightOffsetLimit ?: -Float.MAX_VALUE,
+                                    appBar?.heightOffset ?: 0f, appBar?.contentOffset ?: 0f,
                                 )
                             }
                         }
@@ -2548,6 +2646,7 @@ private fun RenderComposeNode(
                 text = text,
                 modifier = modifier,
                 color = color,
+                style = textStyle(node.enumProp(ComposePropID.TYPOGRAPHY)),
                 fontSize = fontSize,
                 fontWeight = fontWeight,
                 maxLines = maxLines,

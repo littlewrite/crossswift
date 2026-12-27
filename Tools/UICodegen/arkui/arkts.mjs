@@ -234,6 +234,8 @@ class WireCustomTheme implements CustomTheme {
 }
 
 class WireActiveTheme {
+  isCustom: boolean = false;
+  fontEmphasize: string = '#FF0A59F7';
   darkMode: boolean = false;
   revision: number = 0;
   brand: string = '#FF0A59F7';
@@ -1592,6 +1594,24 @@ function listChildKey(node: WireNode): string {
     ':' + JSON.stringify(node.modifiers) + ':' + getStringProp(node, PROP_HEADER, '');
 }
 
+// ArkUI can retain the system label colour even when WithTheme changes the fill.
+function buttonLabelColor(node: WireNode, style: number, theme: WireActiveTheme): string | undefined {
+  const explicit: string = getColorPropHex(node, PROP_FONT_COLOR, '');
+  if (explicit.length > 0) {
+    return explicit;
+  }
+  if (!theme.isCustom) {
+    return undefined;
+  }
+  for (let i: number = 0; i < node.modifiers.length; i++) {
+    // A custom fill (for example a destructive action) is not the brand surface.
+    if (node.modifiers[i].modifierId === MOD_BACKGROUND_COLOR) {
+      return undefined;
+    }
+  }
+  return style === 0 ? theme.fontOnPrimary : theme.fontEmphasize;
+}
+
 function buildColumnsTemplate(columns: number): string {
   const count: number = columns > 0 ? Math.trunc(columns) : 1;
   let out: string = '';
@@ -2309,6 +2329,7 @@ struct ArkWireThemeHost {
 
     const customTheme: CustomTheme = new WireCustomTheme(palette);
     const nextTheme: WireActiveTheme = new WireActiveTheme();
+    nextTheme.isCustom = true;
     nextTheme.darkMode = dark;
     nextTheme.revision = this.providedRevision;
     nextTheme.brand = brandHex;
@@ -2317,6 +2338,7 @@ struct ArkWireThemeHost {
     nextTheme.fontPrimary = fontPrimaryHex;
     nextTheme.fontSecondary = fontSecondaryHex;
     nextTheme.fontTertiary = fontTertiaryHex;
+    nextTheme.fontEmphasize = fontEmphasizeHex;
     nextTheme.fontOnPrimary = fontOnPrimaryHex;
     nextTheme.backgroundPrimary = bgPrimaryHex;
     nextTheme.backgroundSecondary = bgSecondaryHex;
@@ -2406,20 +2428,23 @@ struct ArkWireSegmentButtonHost {
     const idx: number = this.store.effectiveInt(found, PROP_SELECTED_INDEX, 0);
     this.optionLabels = labels;
     if (labels.length >= 2) {
+      const accentSelection: boolean = this.activeTheme.isCustom && this.activeTheme.darkMode;
+      const selectedInk: string = accentSelection ? this.activeTheme.fontOnPrimary : this.activeTheme.fontPrimary;
+      const selectedFill: string = accentSelection ? this.activeTheme.brand : this.activeTheme.compBackgroundPrimary;
       const nextKey: string = labels.join('\\u001f') +
         '|' + (this.activeTheme.darkMode ? '1' : '0') +
         '|' + this.activeTheme.fontSecondary +
-        '|' + this.activeTheme.fontPrimary +
+        '|' + selectedInk +
         '|' + this.activeTheme.compBackgroundSecondary +
-        '|' + this.activeTheme.compBackgroundPrimary;
+        '|' + selectedFill;
       if (nextKey !== this.lastOptionsKey) {
         this.lastOptionsKey = nextKey;
         this.segmentOptions = SegmentButtonOptions.tab({
           buttons: buildSegmentTuple(labels),
           fontColor: this.activeTheme.fontSecondary,
-          selectedFontColor: this.activeTheme.fontPrimary,
+          selectedFontColor: selectedInk,
           backgroundColor: this.activeTheme.compBackgroundSecondary,
-          selectedBackgroundColor: this.activeTheme.compBackgroundPrimary
+          selectedBackgroundColor: selectedFill
         });
       }
     }
@@ -2686,6 +2711,14 @@ struct ArkWireNavigationHost {
     }
   }
 
+  // The keyboard can pan the list behind a stationary navigation title.
+  private titleOptions(): NavigationTitleOptions | undefined {
+    if (!this.activeTheme.isCustom) {
+      return undefined;
+    }
+    return { backgroundColor: this.activeTheme.backgroundPrimary };
+  }
+
   @Builder
   renderBackHeaderTitle() {
     Row({ space: 10 }) {
@@ -2746,7 +2779,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.renderBackHeaderTitle())
+        .title(this.renderBackHeaderTitle(), this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .menus(this.renderNavigationMenus())
@@ -2767,7 +2800,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.renderBackHeaderTitle())
+        .title(this.renderBackHeaderTitle(), this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .width('100%')
@@ -2787,7 +2820,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.navTitle)
+        .title(this.navTitle, this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .menus(this.renderNavigationMenus())
@@ -2808,7 +2841,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.navTitle)
+        .title(this.navTitle, this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .width('100%')
@@ -3786,6 +3819,7 @@ struct ArkWireNodeHost {
           buttonStyle: mapButtonStyle(this.buttonStyle)
         })
           .enabled(this.controlEnabled)
+          .fontColor(buttonLabelColor(this.node as WireNode, this.buttonStyle, this.activeTheme))
           .onClick(() => {
             if (this.node !== null) {
               this.store.dispatchAction(
@@ -3937,6 +3971,20 @@ struct ArkWireNodeHost {
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_TEXT_INPUT) {
         Column({ space: 4 }) {
+          // Keyboard avoidance follows the caret, not the supporting text below it.
+          if (this.inputErrorText.length > 0) {
+            Text(this.inputErrorText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.alert)
+              .padding({ left: 4 })
+              .width('100%')
+          } else if (this.inputSupportingText.length > 0) {
+            Text(this.inputSupportingText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.fontSecondary)
+              .padding({ left: 4 })
+              .width('100%')
+          }
           TextInput({
             controller: this.inputController,
             text: this.effectiveStringVal,
@@ -3969,19 +4017,6 @@ struct ArkWireNodeHost {
               }
             })
             .width('100%')
-          if (this.inputErrorText.length > 0) {
-            Text(this.inputErrorText)
-              .fontSize(12)
-              .fontColor(this.activeTheme.alert)
-              .padding({ left: 4 })
-              .width('100%')
-          } else if (this.inputSupportingText.length > 0) {
-            Text(this.inputSupportingText)
-              .fontSize(12)
-              .fontColor(this.activeTheme.fontSecondary)
-              .padding({ left: 4 })
-              .width('100%')
-          }
         }
         .alignItems(HorizontalAlign.Start)
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))

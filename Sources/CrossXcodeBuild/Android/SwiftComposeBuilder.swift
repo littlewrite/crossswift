@@ -786,6 +786,8 @@ public enum SwiftComposeBuilder {
     import androidx.compose.runtime.mutableStateOf
     import androidx.compose.runtime.setValue
     import androidx.core.view.WindowCompat
+    import androidx.lifecycle.ViewModel
+    import androidx.lifecycle.ViewModelProvider
     import dev.crossswiftui.compose.ComposeSchema
     import dev.crossswiftui.compose.ComposeRoot
     import dev.crossswiftui.compose.ComposeWireStore
@@ -793,7 +795,22 @@ public enum SwiftComposeBuilder {
     import java.util.concurrent.atomic.AtomicBoolean
 
     class MainActivity : ComponentActivity() {
-        private var nativeHandle: Long = 0L
+        // Applying a system colour overlay can recreate the Activity. Only the
+        // Swift session survives. The store and UI callback belong to this Activity.
+        class SessionModel : ViewModel() {
+            var handle = 0L
+
+            override fun onCleared() {
+                val owned = handle
+                handle = 0L
+                if (owned != 0L) ComposeBridge.nativeDestroy(owned)
+            }
+        }
+
+        // The lifecycle can clear the ViewModel before Activity.onDestroy.
+        // Never cache the native pointer independently of its owner.
+        private var session: SessionModel? = null
+        private val nativeHandle: Long get() = session?.handle ?: 0L
         private val store = ComposeWireStore()
         private var activeDarkTheme by mutableStateOf(false)
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -821,7 +838,9 @@ public enum SwiftComposeBuilder {
                 window.isNavigationBarContrastEnforced = false
             }
 
-            nativeHandle = nativeCreate()
+            val session = ViewModelProvider(this)[SessionModel::class.java]
+            if (session.handle == 0L) session.handle = nativeCreate()
+            this.session = session
             val swiftSchemaJson = ComposeBridge.nativeSchemaJson(nativeHandle)
             val hostOk = store.validateHandshake(swiftSchemaJson)
             val swiftError = ComposeBridge.nativeValidateHandshake(
@@ -832,6 +851,7 @@ public enum SwiftComposeBuilder {
                 Log.e(TAG, "Schema handshake failed: hostOk=$hostOk swiftError=$swiftError")
             } else {
                 Log.i(TAG, "Schema handshake passed: ${ComposeSchema.TOOLKIT_ID} v${ComposeSchema.SCHEMA_VERSION}")
+                ComposeBridge.updateSystemTheme(nativeHandle, this)
                 ComposeBridge.nativeSetRefreshCallback(nativeHandle, Runnable {
                     if (refreshQueued.compareAndSet(false, true)) {
                         mainHandler.post {
@@ -884,6 +904,17 @@ public enum SwiftComposeBuilder {
             }
         }
 
+        override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+            super.onConfigurationChanged(newConfig)
+            if (nativeHandle != 0L && !store.terminated) ComposeBridge.updateSystemTheme(nativeHandle, this)
+        }
+
+        override fun onResume() {
+            super.onResume()
+            // System colour overlays can change while the app is in the background.
+            if (nativeHandle != 0L && !store.terminated) ComposeBridge.updateSystemTheme(nativeHandle, this)
+        }
+
         override fun onStart() {
             super.onStart()
             store.active = true
@@ -896,11 +927,9 @@ public enum SwiftComposeBuilder {
 
         override fun onDestroy() {
             store.dispose()
-            if (nativeHandle != 0L) {
-                ComposeBridge.nativeSetRefreshCallback(nativeHandle, null)
-                ComposeBridge.nativeDestroy(nativeHandle)
-                nativeHandle = 0L
-            }
+            val attached = nativeHandle
+            session = null
+            if (attached != 0L) ComposeBridge.nativeSetRefreshCallback(attached, null)
             super.onDestroy()
         }
 

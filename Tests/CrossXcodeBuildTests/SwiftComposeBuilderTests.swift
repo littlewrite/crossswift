@@ -211,6 +211,24 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(mainActivity.contains("ComposeRoot("))
     XCTAssertTrue(mainActivity.contains("System.loadLibrary(\"SampleLibraryExample\")"))
     XCTAssertTrue(mainActivity.contains("onThemeModeChange ="))
+    XCTAssertTrue(mainActivity.contains("if (session.handle == 0L) session.handle = nativeCreate()"))
+    // A retained Activity must observe a cleared handle, including queued refresh work.
+    XCTAssertTrue(mainActivity.contains("nativeHandle: Long get() = session?.handle ?: 0L"))
+    XCTAssertFalse(mainActivity.contains("nativeHandle = session.handle"))
+    let clear = try XCTUnwrap(mainActivity.range(of: "override fun onCleared()"))
+    let destroy = try XCTUnwrap(mainActivity.range(of: "ComposeBridge.nativeDestroy(owned)"))
+    XCTAssertTrue(mainActivity[clear.upperBound..<destroy.lowerBound].contains("handle = 0L"))
+    XCTAssertTrue(mainActivity.contains("if (attached != 0L) ComposeBridge.nativeSetRefreshCallback(attached, null)"))
+    XCTAssertTrue(mainActivity.contains("session = null"))
+    XCTAssertFalse(mainActivity.contains("ComposeBridge.nativeDestroy(nativeHandle)"))
+    let initial = try XCTUnwrap(mainActivity.range(of: "ComposeBridge.nativeRender(nativeHandle, true)"))
+    let update = "ComposeBridge.updateSystemTheme(nativeHandle, this)"
+    XCTAssertTrue(mainActivity[..<initial.lowerBound].contains(update))
+    for method in ["onConfigurationChanged", "onResume"] {
+      let start = try XCTUnwrap(mainActivity.range(of: "override fun " + method))
+      let body = mainActivity[start.upperBound...].prefix { $0 != "}" }
+      XCTAssertTrue(body.contains(update))
+    }
     XCTAssertTrue(fm.fileExists(atPath: destDir.appendingPathComponent("app/src/main/jniLibs/arm64-v8a/libSampleLibraryExample.so").path))
   }
 }

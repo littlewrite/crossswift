@@ -46,13 +46,27 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.equal(arkuiSchema.components.length, 42)
   assert.equal(composeSchema.modifiers.length, 13)
   assert.equal(arkuiSchema.modifiers.length, 12)
-  assert.equal(composeSchema.enums.length, 9)
+  assert.equal(composeSchema.enums.length, 10)
   assert.equal(arkuiSchema.enums.length, 14)
 
   // Verify new deep native mobile capabilities are emitted on both sides
+  const components = byRel.get('Sources/SwiftCompose/Generated/Components.swift')
+  assert.ok(components.includes('useSystemTypography: Bool = false'))
+  assert.ok(composeKt.includes('node.boolProp(ComposePropID.USE_SYSTEM_TYPOGRAPHY, false)'))
+  assert.ok(composeKt.includes('face == android.graphics.Typeface.DEFAULT'))
+  assert.ok(components.includes('typography: TypographyRole? = nil'))
+  for (const role of composeSchema.enums.find(e => e.name === 'TypographyRole').cases) {
+    assert.ok(composeKt.includes(`${role.code} -> typography.${role.name}`))
+  }
+  assert.ok(composeKt.includes('else -> LocalTextStyle.current'))
+  assert.ok(composeKt.includes('bodyMedium.systemRole("body-medium")'))
   assert.ok(composeKt.includes('PullToRefreshBox('), 'Compose must emit PullToRefreshBox')
   assert.ok(composeKt.includes('SwipeToDismissBox('), 'Compose must emit SwipeToDismissBox')
   assert.ok(composeKt.includes('TopAppBarDefaults.exitUntilCollapsedScrollBehavior()'), 'Compose must wire collapsing top app bar')
+  for (const [field, saved] of [['HeightOffsetLimit', 'appBarLimit'], ['HeightOffset', 'appBarOffset'], ['ContentOffset', 'contentOffset']]) {
+    assert.ok(composeKt.includes('initial' + field + ' = saved?.' + saved), 'Restore app bar ' + field)
+    assert.ok(composeKt.includes('appBar?.' + field[0].toLowerCase() + field.slice(1)), 'Save app bar ' + field)
+  }
   assert.ok(composeKt.includes('.padding(innerPadding).consumeWindowInsets(innerPadding)'),
     'Scaffold content must consume the insets it has already applied')
   assert.ok(composeKt.includes('SnackbarHost(hostState = snackbarHostState)'), 'Compose Scaffold must wire SnackbarHost')
